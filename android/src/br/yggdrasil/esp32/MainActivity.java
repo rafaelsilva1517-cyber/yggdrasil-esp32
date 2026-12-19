@@ -36,6 +36,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
@@ -50,6 +52,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Yggdrasil Esp32 — editor estilo MacroDroid para ESP32-S3 via cabo OTG.
@@ -87,6 +92,10 @@ public class MainActivity extends Activity {
     private final List<RegraUi> regras = new ArrayList<>();
     private BroadcastReceiver usbReceiver;
     private boolean ocupado = false;
+    private TextView statusMicroPython;
+    private Spinner escolhaVarianteMp;
+    private Spinner escolhaFlashMp;
+    private volatile boolean operacaoPlaca = false;
 
     /** Wi-Fi capturado na tela; a senha nunca entra no config.json nem no log. */
     private static class WifiConfig {
@@ -322,6 +331,32 @@ public class MainActivity extends Activity {
         }));
         cConexao.addView(bReiniciar);
 
+        LinearLayout cMicroPython = cartao(raiz, "🐍 MicroPython na placa");
+        statusMicroPython = texto("MicroPython: não verificado ainda.", 15, TEXTO_FRACO, false);
+        cMicroPython.addView(statusMicroPython);
+        cMicroPython.addView(texto("Ao enviar as regras, o app detecta: com MicroPython, "
+                + "envia só os arquivos Python; sem MicroPython, pede confirmação, "
+                + "apaga a placa, grava o MicroPython oficial do ESP32-S3 pelo OTG "
+                + "e depois envia as regras.", 13, TEXTO_FRACO, false));
+        Button bDetectarMp = botao("🔎 Detectar placa e MicroPython", false);
+        bDetectarMp.setOnClickListener(v -> detectarMicroPythonNaTela());
+        cMicroPython.addView(bDetectarMp);
+        escolhaVarianteMp = escolha(cMicroPython, null, null, "Variante do MicroPython",
+                new String[]{"Padrão (sem PSRAM ou PSRAM quad)",
+                        "Octal PSRAM (placas N8R8/N16R8)"}, 0);
+        escolhaFlashMp = escolha(cMicroPython, null, null,
+                "Flash se a detecção falhar (o app tenta detectar o tamanho)",
+                new String[]{"8 MB", "4 MB", "16 MB", "32 MB"}, 0);
+        Button bGravarMp = botao("⬇️ Gravar MicroPython (apaga a placa)", true);
+        bGravarMp.setOnClickListener(v -> confirmarGravarMicroPython(false));
+        cMicroPython.addView(bGravarMp);
+        Button bResetFirmware = botao("🛠️ Resetar firmware corrompido", false);
+        bResetFirmware.setOnClickListener(v -> confirmarGravarMicroPython(true));
+        cMicroPython.addView(bResetFirmware);
+        cMicroPython.addView(texto("Se a placa não entrar no modo de gravação sozinha, "
+                + "segure o botão BOOT, ligue o cabo OTG, solte o BOOT e toque de novo.",
+                13, TEXTO_FRACO, false));
+
         LinearLayout cWifi = cartao(raiz, "📶 Wi-Fi da placa");
         cWifi.addView(texto("Mande a rede e a senha pelo cabo OTG. Elas vao direto "
                 + "para o segredos.py na placa: nao entram no config.json, "
@@ -424,8 +459,9 @@ public class MainActivity extends Activity {
         cEnviar.addView(bJson);
         cEnviar.addView(texto("Se o cartao Wi-Fi estiver preenchido e marcado, "
                 + "a rede/senha vao junto (arquivo separado, senha oculta).", 13, TEXTO_FRACO, false));
-        cEnviar.addView(texto("Primeira vez: a placa precisa ter MicroPython gravado "
-                + "(uma vez só, pelo computador). Depois, tudo vai por aqui.",
+        cEnviar.addView(texto("Sem MicroPython na placa? Ao enviar, o app confirma, "
+                + "grava o MicroPython oficial pelo OTG e depois manda as regras. "
+                + "Com MicroPython, vai só o Python.",
                 13, TEXTO_FRACO, false));
 
         LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa", false);
@@ -671,6 +707,10 @@ public class MainActivity extends Activity {
         salvarWifiPrefs();
         emSegundoPlano(() -> {
             exigirConexao();
+            if (detectarMicroPython() == null) {
+                throw new Exception("Sem MicroPython na placa. Envie as regras "
+                        + "(o app instala o MicroPython) ou grave pelo cartão MicroPython.");
+            }
             log("[app] Enviando Wi-Fi (senha oculta)…");
             entrarRawRepl();
             gravarSegredosWifi(wifi);
@@ -1113,12 +1153,21 @@ public class MainActivity extends Activity {
                     if (ok && d != null) abrirDispositivo(d);
                     else log("[app] Permissao USB negada.");
                 } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
-                    log("[app] Dispositivo USB ligado. Tocando em Conectar…");
-                    conectar();
+                    if (operacaoPlaca) {
+                        log("[app] Placa reapareceu no USB durante a operação.");
+                    } else {
+                        log("[app] Dispositivo USB ligado. Tocando em Conectar…");
+                        conectar();
+                    }
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
-                    serial.fechar();
-                    statusConexao.setText("Não conectado (cabo retirado)");
-                    log("[app] Cabo USB retirado.");
+                    UsbDevice saiu = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    UsbDevice atual = serial.getDevice();
+                    if (!operacaoPlaca && (saiu == null || atual == null
+                            || saiu.getDeviceId() == atual.getDeviceId())) {
+                        serial.fechar();
+                        statusConexao.setText("Não conectado (cabo retirado)");
+                        log("[app] Cabo USB retirado.");
+                    }
                 }
             }
         };
@@ -1211,9 +1260,26 @@ public class MainActivity extends Activity {
         salvarWifiPrefs();
         emSegundoPlano(() -> {
             exigirConexao();
-            log("[app] Enviando " + (comFirmware ? "firmware + regras" : "regras") + "…");
+            boolean comPython = comFirmware;
+            String versaoMp = detectarMicroPython();
+            if (versaoMp != null) {
+                statusMp("MicroPython detectado (" + versaoMp + "). Enviando só Python.");
+                log("[app] MicroPython detectado (" + versaoMp + "); enviando só Python.");
+            } else {
+                statusMp("MicroPython não detectado.");
+                if (!confirmarNaTela("Instalar MicroPython?",
+                        "Não detectei MicroPython na placa. Para enviar as regras, "
+                                + "preciso apagar a placa inteira e gravar o MicroPython "
+                                + "oficial do ESP32-S3 pelo cabo OTG. "
+                                + "Tudo que estiver na placa será apagado. Continuar?")) {
+                    throw new Exception("Cancelado. Nada foi apagado.");
+                }
+                instalarMicroPythonEaguardar();
+                comPython = true; // placa nova precisa de engine.py + main.py
+            }
+            log("[app] Enviando " + (comPython ? "firmware + regras" : "regras") + "…");
             entrarRawRepl();
-            if (comFirmware) {
+            if (comPython) {
                 gravarArquivo("engine.py", lerAsset("engine.py"));
                 gravarArquivo("main.py", lerAsset("main.py"));
             }
@@ -1224,6 +1290,327 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> Toast.makeText(this,
                     "Enviado! A placa reiniciou com as regras.", Toast.LENGTH_LONG).show());
         });
+    }
+
+
+    // ---------------- MicroPython: detectar / gravar pelo OTG ----------------
+
+    private static final String MP_VERSAO = "v1.29.0";
+    private static final String MP_DATA = "20260824";
+    private static final String MP_BASE = "https://micropython.org/resources/firmware/";
+
+    private void statusMp(String s) {
+        runOnUiThread(() -> {
+            if (statusMicroPython != null) statusMicroPython.setText(s);
+        });
+    }
+
+    private boolean confirmarNaTela(String titulo, String mensagem) {
+        CountDownLatch trava = new CountDownLatch(1);
+        AtomicBoolean resposta = new AtomicBoolean(false);
+        runOnUiThread(() -> new AlertDialog.Builder(this)
+                .setTitle(titulo)
+                .setMessage(mensagem)
+                .setNegativeButton("Cancelar", (d, w) -> trava.countDown())
+                .setPositiveButton("Apagar e gravar", (d, w) -> {
+                    resposta.set(true);
+                    trava.countDown();
+                })
+                .setOnCancelListener(d -> trava.countDown())
+                .show());
+        try {
+            trava.await(5, TimeUnit.MINUTES);
+        } catch (InterruptedException e) {
+            return false;
+        }
+        return resposta.get();
+    }
+
+    /**
+     * Detecta MicroPython pelo REPL. Retorna a versao (ex.: "1.29.0")
+     * ou null se nao responder como MicroPython.
+     */
+    private String detectarMicroPython() {
+        if (!serial.isAberto()) return null;
+        try {
+            serial.marcarRx();
+            serial.escrever("\u0003\u0003");
+            Thread.sleep(500);
+            serial.escrever("\r\n");
+            if (!serial.esperarPor(">>>", 3000)) return null;
+            serial.marcarRx();
+            serial.escrever("print('YGG_MP', __import__('sys').implementation.name,"
+                    + " __import__('sys').implementation.version)\r\n");
+            if (!serial.esperarPor("YGG_MP micropython", 4000)) return null;
+            String trecho = serial.rxDesdeMarca();
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("YGG_MP micropython \\((\\d+), (\\d+), (\\d+)")
+                    .matcher(trecho);
+            return m.find() ? m.group(1) + "." + m.group(2) + "." + m.group(3)
+                    : "versao desconhecida";
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void detectarMicroPythonNaTela() {
+        emSegundoPlano(() -> {
+            exigirConexao();
+            String versao = detectarMicroPython();
+            if (versao != null) {
+                statusMp("✅ MicroPython detectado: " + versao
+                        + ". Ao enviar regras, vai só o Python.");
+                log("[app] MicroPython detectado: " + versao);
+            } else {
+                statusMp("⚠️ MicroPython não detectado (sem MicroPython ou firmware "
+                        + "corrompido). Envie as regras para instalar, ou use "
+                        + "Resetar firmware corrompido.");
+                log("[app] MicroPython nao detectado no REPL.");
+            }
+        });
+    }
+
+    private void confirmarGravarMicroPython(boolean resetCorrompido) {
+        String titulo = resetCorrompido
+                ? "Resetar firmware corrompido?" : "Gravar MicroPython?";
+        String mensagem = (resetCorrompido
+                ? "Vou apagar a placa inteira e reinstalar o MicroPython oficial "
+                        + "do ESP32-S3 pelo cabo OTG. "
+                : "Vou apagar a placa inteira e gravar o MicroPython oficial "
+                        + "do ESP32-S3 pelo cabo OTG. ")
+                + "Firmware, arquivos, regras e Wi-Fi salvos na placa serão apagados. "
+                + "O chip é detectado antes de apagar: se não for ESP32-S3, nada é apagado.";
+        new AlertDialog.Builder(this)
+                .setTitle(titulo)
+                .setMessage(mensagem)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Apagar e gravar", (d, w) -> emSegundoPlano(() -> {
+                    exigirConexao();
+                    instalarMicroPythonEaguardar();
+                    statusMp("✅ MicroPython " + MP_VERSAO + " gravado e respondendo. "
+                            + "Agora envie as regras.");
+                    runOnUiThread(() -> Toast.makeText(this,
+                            "MicroPython gravado! Agora envie as regras.",
+                            Toast.LENGTH_LONG).show());
+                }))
+                .show();
+    }
+
+    private String arquivoMicroPython() {
+        boolean octal = escolhaVarianteMp != null
+                && escolhaVarianteMp.getSelectedItemPosition() == 1;
+        return "ESP32_GENERIC_S3" + (octal ? "-SPIRAM_OCT" : "")
+                + "-" + MP_DATA + "-" + MP_VERSAO + ".bin";
+    }
+
+    private long flashReservaBytes() {
+        int pos = escolhaFlashMp == null ? 0 : escolhaFlashMp.getSelectedItemPosition();
+        long mb = pos == 1 ? 4 : pos == 2 ? 16 : pos == 3 ? 32 : 8;
+        return mb * 1024L * 1024L;
+    }
+
+    private void validarImagemMicroPython(byte[] img, String nome) throws Exception {
+        if (img.length < 500000 || img.length > 8 * 1024 * 1024) {
+            throw new Exception("Imagem do MicroPython com tamanho estranho: "
+                    + img.length + " bytes (" + nome + ")");
+        }
+        if ((img[0] & 0xFF) != 0xE9) {
+            throw new Exception("Imagem do MicroPython invalida (sem magic 0xE9)");
+        }
+        int chipId = (img[12] & 0xFF) | ((img[13] & 0xFF) << 8);
+        if (chipId != 9) {
+            throw new Exception("Imagem nao e do ESP32-S3 (chip id " + chipId + ")");
+        }
+    }
+
+    /** Baixa (e guarda em cache) o .bin oficial do micropython.org. */
+    private byte[] baixarMicroPython() throws Exception {
+        String nome = arquivoMicroPython();
+        File cache = new File(getFilesDir(), nome);
+        if (cache.isFile() && cache.length() > 500000) {
+            byte[] img = java.nio.file.Files.readAllBytes(cache.toPath());
+            validarImagemMicroPython(img, nome);
+            log("[app] MicroPython oficial em cache: " + nome);
+            return img;
+        }
+        String url = MP_BASE + nome;
+        log("[app] Baixando MicroPython oficial " + MP_VERSAO + ": " + url);
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(60000);
+        conn.setRequestProperty("User-Agent", "Yggdrasil-Esp32");
+        if (conn.getResponseCode() != 200) {
+            throw new Exception("Download do MicroPython falhou (HTTP "
+                    + conn.getResponseCode() + "). Confira a internet do celular.");
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = conn.getInputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        byte[] img = out.toByteArray();
+        validarImagemMicroPython(img, nome);
+        File tmp = new File(getFilesDir(), nome + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(img);
+        }
+        if (!tmp.renameTo(cache)) tmp.delete();
+        log("[app] MicroPython baixado: " + nome + " (" + img.length + " bytes)");
+        return img;
+    }
+
+    /** Ajusta o nibble de tamanho da flash no cabecalho do bootloader. */
+    private void ajustarCabecalhoFlash(byte[] img, long flashBytes) {
+        int codigo = flashBytes >= 32L * 1024 * 1024 ? 5
+                : flashBytes >= 16L * 1024 * 1024 ? 4
+                : flashBytes >= 8L * 1024 * 1024 ? 3
+                : flashBytes >= 4L * 1024 * 1024 ? 2 : 1;
+        img[3] = (byte) ((codigo << 4) | (img[3] & 0x0F));
+    }
+
+    private UsbDevice procurarDispositivoUsb() {
+        UsbDevice reserva = null;
+        for (UsbDevice d : usbManager.getDeviceList().values()) {
+            if (UsbSerial.ehConhecido(d)) return d;
+            if (reserva == null) reserva = d;
+        }
+        return reserva;
+    }
+
+    /** Espera a placa (re)aparecer no USB e abre a serial de novo. */
+    private boolean reabrirPlaca(long timeoutMs) {
+        long fim = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < fim) {
+            UsbDevice d = procurarDispositivoUsb();
+            if (d != null && usbManager.hasPermission(d)) {
+                try {
+                    serial.abrir(d);
+                    runOnUiThread(() -> statusConexao.setText(
+                            "Conectado: " + nomeDispositivo(d) + " — "
+                                    + serial.getTipo() + " 115200"));
+                    return true;
+                } catch (Exception ignorado) {
+                    // placa ainda enumerando; tenta de novo
+                }
+            }
+            try { Thread.sleep(500); } catch (InterruptedException e) { return false; }
+        }
+        return false;
+    }
+
+    /**
+     * Instala o MicroPython oficial apagando a flash inteira e espera a
+     * placa voltar respondendo no REPL. Chip detectado antes de apagar.
+     */
+    private void instalarMicroPythonEaguardar() throws Exception {
+        byte[] imagem = baixarMicroPython();
+        operacaoPlaca = true;
+        silenciarConsole = true;
+        try {
+            // Se ainda houver MicroPython vivo, ele mesmo entra no bootloader.
+            if (detectarMicroPython() != null) {
+                try {
+                    serial.escrever("import machine; machine.bootloader()\r\n");
+                    Thread.sleep(800);
+                } catch (Exception ignorado) { }
+            }
+            serial.setModoBruto(true);
+            EspRomFlasher gravador = new EspRomFlasher(new EspRomFlasher.Link() {
+                @Override public void write(byte[] bytes) throws java.io.IOException {
+                    serial.escrever(bytes);
+                }
+                @Override public byte[] readSome(long timeoutMs) {
+                    return serial.lerBruto(timeoutMs);
+                }
+            }, (mensagem, percentual) -> {
+                if (percentual == 0 || percentual == 100 || percentual % 10 == 0) {
+                    log("[gravador] " + mensagem
+                            + (percentual > 0 && percentual < 100
+                                    ? " (" + percentual + "%)" : ""));
+                }
+                statusMp("Gravando MicroPython… " + percentual + "%");
+            });
+
+            boolean sincronizou = false;
+            try {
+                log("[gravador] Resetando para o modo de gravacao…");
+                serial.resetBootloader();
+                gravador.sync(5);
+                sincronizou = true;
+            } catch (Exception primeira) {
+                log("[gravador] Sem resposta ainda. Se a placa nao entrar sozinha, "
+                        + "segure BOOT, ligue o cabo OTG e solte o BOOT. Esperando…");
+            }
+            long limite = System.currentTimeMillis() + 60000;
+            while (!sincronizou && System.currentTimeMillis() < limite) {
+                if (!serial.isAberto() && !reabrirPlaca(5000)) continue;
+                serial.setModoBruto(true);
+                try {
+                    gravador.sync(3);
+                    sincronizou = true;
+                } catch (Exception ignorado) {
+                    // Conexao pode ter morrido na reenumeracao (BOOT + cabo,
+                    // machine.bootloader): fecha e reabre antes de repetir.
+                    serial.fechar();
+                    if (reabrirPlaca(5000)) {
+                        serial.setModoBruto(true);
+                        try { serial.resetBootloader(); } catch (Exception ignorado2) { }
+                    }
+                    Thread.sleep(1000);
+                }
+            }
+            if (!sincronizou) {
+                throw new Exception("A placa nao entrou no modo de gravacao. "
+                        + "Segure o botao BOOT, ligue o cabo OTG, solte o BOOT "
+                        + "e tente de novo. Nada foi apagado.");
+            }
+
+            String chip = gravador.detectarEsp32s3();
+            log("[gravador] Chip detectado: " + chip);
+            statusMp("Chip detectado: " + chip + ". Gravando MicroPython…");
+            gravador.desligarWatchdogs();
+            gravador.spiAttach();
+            long flashDetectada = gravador.detectarFlashBytes();
+            long flashBytes = flashDetectada > 0 ? flashDetectada : flashReservaBytes();
+            log("[gravador] Flash: " + (flashBytes / (1024 * 1024)) + " MB"
+                    + (flashDetectada > 0 ? " (detectada)" : " (escolhida na tela)"));
+            gravador.spiSetParams(flashBytes);
+            byte[] img = imagem.clone();
+            ajustarCabecalhoFlash(img, flashBytes);
+            gravador.gravarApagandoTudo(img, flashBytes,
+                    "MicroPython " + MP_VERSAO);
+            gravador.limparForceDownloadBoot();
+            log("[gravador] MicroPython gravado. Reiniciando a placa…");
+            try { serial.resetNormal(); } catch (Exception ignorado) { }
+        } catch (Exception e) {
+            operacaoPlaca = false;
+            throw e;
+        } finally {
+            serial.setModoBruto(false);
+            silenciarConsole = false;
+        }
+
+        // Espera a placa voltar (pode reenumerar com outro PID) e responder.
+        long limite = System.currentTimeMillis() + 60000;
+        while (System.currentTimeMillis() < limite) {
+            if (!serial.isAberto()) reabrirPlaca(5000);
+            String versao = detectarMicroPython();
+            if (versao != null) {
+                operacaoPlaca = false;
+                statusMp("✅ MicroPython " + versao + " gravado e respondendo.");
+                log("[app] MicroPython " + versao + " respondendo no REPL.");
+                return;
+            }
+            Thread.sleep(1000);
+            // Conexao velha pode ter morrido na reenumeracao: fecha e reabre.
+            serial.fechar();
+            reabrirPlaca(5000);
+        }
+        operacaoPlaca = false;
+        throw new Exception("MicroPython gravado, mas a placa nao respondeu no REPL. "
+                + "Aperte RST na placa (ou tire e ligue o cabo), toque em Conectar "
+                + "e envie as regras.");
     }
 
     private void entrarRawRepl() throws Exception {

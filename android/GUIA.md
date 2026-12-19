@@ -42,9 +42,17 @@ Depois do envio a placa executa sozinha; o celular pode desligar o cabo.
 
 ## Primeiro teste (hardware)
 
-Pré-requisito único: **MicroPython gravado no ESP32-S3** (uma vez só, pelo
-computador — firmware oficial em micropython.org, gravar com
-esptool/Thonny). O app ainda não grava o MicroPython do zero; ele envia o
+**MicroPython pelo OTG**: o cartão 🐍 detecta se a placa já tem MicroPython.
+Ao enviar as regras: com MicroPython, vai só o Python; sem MicroPython, o
+app pede confirmação (apaga a placa inteira), detecta o chip (só grava
+ESP32-S3), baixa o MicroPython oficial de micropython.org, grava pelo cabo,
+confere o MD5, reinicia, espera a placa responder e só então envia as
+regras. O botão **🛠️ Resetar firmware corrompido** faz o mesmo apagando e
+reinstalando. Variante Octal PSRAM (N8R8/N16R8) e tamanho de flash de
+reserva ficam no cartão; o tamanho da flash é detectado quando possível.
+Se a placa não entrar no modo de gravação sozinha (firmware atual segurando
+o USB), segure **BOOT**, ligue o cabo OTG, solte o BOOT e toque de novo.
+O app envia o
 firmware de regras + config por cima dele.
 
 Ligação de teste (3,3 V — nunca 5 V nos pinos):
@@ -68,7 +76,6 @@ Se algo falhar, mandar o texto do console: é ele que diz onde parou
 
 ## Limites do MVP (de propósito)
 
-- Não grava MicroPython do zero (flash binário) — fica para depois.
 - Regras no app: sensor de luz e relógio. O motor na placa já sabe mais
   (botão, intervalo, MQTT, webhook, PWM…); novos cartões entram no editor
   conforme o uso.

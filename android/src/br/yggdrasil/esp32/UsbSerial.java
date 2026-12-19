@@ -7,6 +7,7 @@ import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
@@ -33,6 +34,12 @@ public class UsbSerial {
     private String tipo = "";
     private final StringBuilder rx = new StringBuilder();
     private int rxMarca = 0;
+    // Modo bruto (gravador ROM): bytes crus em fila, sem virar texto/console.
+    private volatile boolean modoBruto = false;
+    private final ByteArrayOutputStream rxBruto = new ByteArrayOutputStream();
+    private int ifaceControleId = 0;
+    private boolean dtrAtual = true;
+    private boolean rtsAtual = false;
 
     public UsbSerial(UsbManager manager, Listener listener) {
         this.manager = manager;
@@ -96,7 +103,7 @@ public class UsbSerial {
         int vid = d.getVendorId();
         if (vid == 0x10C4) { tipo = "CP210x"; initCp210x(); }
         else if (vid == 0x1A86) { tipo = "CH340"; initCh340(); }
-        else { tipo = "CDC-ACM (USB nativo)"; initCdc(ifaceControle != null ? ifaceControle.getId() : 0); }
+        else { tipo = "CDC-ACM (USB nativo)"; ifaceControleId = ifaceControle != null ? ifaceControle.getId() : 0; initCdc(ifaceControleId); }
 
         aberto = true;
         leitor = new Thread(this::loopLeitura, "ygg-usb-leitor");
@@ -187,7 +194,12 @@ public class UsbSerial {
                 if (aberto) listener.onErro("Leitura USB falhou: " + e.getMessage());
                 break;
             }
-            if (n > 0) {
+            if (n > 0 && modoBruto) {
+                synchronized (rxBruto) {
+                    rxBruto.write(buffer, 0, n);
+                    rxBruto.notifyAll();
+                }
+            } else if (n > 0) {
                 String texto = new String(buffer, 0, n, StandardCharsets.UTF_8);
                 synchronized (rx) {
                     rx.append(texto);
@@ -251,6 +263,87 @@ public class UsbSerial {
         synchronized (rx) {
             return rx.substring(Math.min(rxMarca, rx.length()));
         }
+    }
+
+
+    // ---------------- modo bruto / gravador ROM ----------------
+
+    public void setModoBruto(boolean bruto) {
+        modoBruto = bruto;
+        if (bruto) {
+            synchronized (rxBruto) { rxBruto.reset(); }
+        }
+    }
+
+    /** Le bytes crus esperando ate timeoutMs; vazio se nada chegou. */
+    public byte[] lerBruto(long timeoutMs) {
+        long fim = System.currentTimeMillis() + timeoutMs;
+        synchronized (rxBruto) {
+            while (rxBruto.size() == 0) {
+                long resta = fim - System.currentTimeMillis();
+                if (resta <= 0) break;
+                try { rxBruto.wait(resta); } catch (InterruptedException e) { break; }
+            }
+            byte[] out = rxBruto.toByteArray();
+            rxBruto.reset();
+            return out;
+        }
+    }
+
+    public boolean ehUsbNativo() {
+        return device != null && device.getVendorId() == 0x303A;
+    }
+
+    /** DTR/RTS conforme o conversor: CDC nativo, CP210x ou CH340. */
+    public void setDtrRts(boolean dtr, boolean rts) {
+        if (conn == null || device == null) return;
+        dtrAtual = dtr;
+        rtsAtual = rts;
+        int vid = device.getVendorId();
+        if (vid == 0x10C4) {
+            // CP210x SET_MHS: mascara+valor de DTR (0x0100) e RTS (0x0200)
+            int valor = (dtr ? 0x0101 : 0x0100) | (rts ? 0x0202 : 0x0200);
+            cpConfig(0x07, valor, null);
+        } else if (vid == 0x1A86) {
+            int bits = (dtr ? 0x20 : 0) | (rts ? 0x40 : 0);
+            chOut(0xA4, ~bits, 0);
+        } else {
+            // CDC SET_CONTROL_LINE_STATE: bit0=DTR, bit1=RTS
+            conn.controlTransfer(0x21, 0x22, (dtr ? 1 : 0) | (rts ? 2 : 0),
+                    ifaceControleId, null, 0, 1000);
+        }
+    }
+
+    private static void dormir(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
+    }
+
+    /**
+     * Reset para o bootloader ROM. USB nativo do S3 (USB-Serial/JTAG) usa a
+     * sequencia do esptool UsbJtagSerialReset; conversor UART usa a classica
+     * (circuito DTR/RTS -> IO0/EN). Se o firmware atual for CDC por software
+     * (MicroPython), DTR/RTS podem nao chegar ao reset: ai e BOOT + cabo.
+     */
+    public void resetBootloader() {
+        if (ehUsbNativo()) {
+            setDtrRts(false, false); dormir(100);
+            setDtrRts(true, false); dormir(100);
+            setDtrRts(false, true);
+            setDtrRts(false, true); dormir(100);
+            setDtrRts(false, false);
+        } else {
+            setDtrRts(false, true); dormir(100);
+            setDtrRts(true, false); dormir(50);
+            setDtrRts(false, false);
+        }
+        dormir(300);
+    }
+
+    /** Reset normal (IO0 solto): a placa liga no firmware gravado. */
+    public void resetNormal() {
+        setDtrRts(false, true); dormir(100);
+        setDtrRts(false, false);
+        dormir(300);
     }
 
     public synchronized void fechar() {

@@ -10,7 +10,7 @@ segurança reforçada depois**, igual foi com a YGGDRASIL.
 
 | Pasta | O que é |
 |---|---|
-| `android/` | **App Yggdrasil Esp32** (APK em `android/out/`): conecta no ESP32-S3 pelo cabo OTG, editor MacroDroid (sensor de luz, relógio), cartão Wi-Fi (rede/senha pelo OTG), placa por Wi-Fi (descoberta na rede, terminal e regras sem cabo), envia firmware+regras e mostra o console. Guia: `android/GUIA.md`. |
+| `android/` | **App Yggdrasil Esp32** (APK em `android/out/`): conecta no ESP32-S3 pelo cabo OTG, editor MacroDroid (sensor de luz, relógio), cartão Wi-Fi (rede/senha pelo OTG), placa por Wi-Fi (descoberta na rede, terminal e regras sem cabo), detecta e grava o MicroPython oficial do ESP32-S3 pelo OTG (apagando a placa, com confirmação; inclui resetar firmware corrompido), envia firmware+regras e mostra o console. Guia: `android/GUIA.md`. |
 | `editor/index.html` | Editor visual (abre no navegador, sem internet). Monta as regras e baixa o `config.json`. |
 | `firmware/main.py` + `firmware/engine.py` | Firmware MicroPython: lê `config.json` e executa as regras na placa. |
 | `firmware/segredos.exemplo.py` | Modelo de Wi-Fi/MQTT. Copiar como `segredos.py` **na placa**. |
@@ -47,8 +47,10 @@ Actions por enquanto; depois vai para GitHub Secrets, na fila de seguranca).
 Instalar o APK da ultima Release (ou `android/out/Yggdrasil-Esp32.apk`),
 ligar o ESP32-S3 no cabo OTG,
 Conectar → preencher o cartão **📶 Wi-Fi da placa** (opcional) → montar regras → **Enviar firmware + regras** (o Wi-Fi vai junto, ou **Enviar só o Wi-Fi**). A senha vai direto para o `segredos.py` na placa: não entra no `config.json`, no GitHub nem no console; no celular só fica salva se marcar "Lembrar senha". Detalhes e ligação
-de teste em `android/GUIA.md`. Pré-requisito único: MicroPython gravado na
-placa uma vez pelo computador.
+de teste em `android/GUIA.md`. Sem MicroPython na placa (ou com firmware
+corrompido), o próprio app detecta o chip, confirma o apagamento e grava o
+MicroPython oficial pelo OTG ao enviar as regras — computador não é mais
+pré-requisito.
 
 ## Colocar na placa pelo computador (alternativa)
 
