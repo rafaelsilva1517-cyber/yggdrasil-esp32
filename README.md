@@ -36,7 +36,8 @@ nunca entra). A cada push na `main`, o workflow
 `.github/workflows/build-apk.yml` roda os testes, compila o APK e publica
 uma Release `v0.2.<build>`. Builds: https://github.com/rafaelsilva1517-cyber/yggdrasil-esp32/actions
 
-No app, o cartao **🔄 Atualizar app** (igual ao da YGGDRASIL) confere a
+No app, a **⚙️ engrenagem no topo** abre as Configurações, com o botão
+**🔄 Atualizar** (igual ao da YGGDRASIL) dentro: ele confere a
 ultima Release, baixa o APK e instala por cima, mantendo as regras salvas.
 A chave de assinatura e a mesma em todos os builds do workflow (cache do
 Actions por enquanto; depois vai para GitHub Secrets, na fila de seguranca).

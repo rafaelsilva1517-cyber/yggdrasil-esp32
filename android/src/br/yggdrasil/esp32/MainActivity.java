@@ -220,10 +220,29 @@ public class MainActivity extends Activity {
         raiz.setPadding(dp(14), dp(14), dp(14), dp(24));
         scroll.addView(raiz);
 
-        TextView titulo = texto("🌳 Yggdrasil Esp32", 26, TEXTO, true);
-        raiz.addView(titulo);
-        raiz.addView(texto("Regras estilo MacroDroid para o ESP32-S3, pelo cabo OTG.",
+        LinearLayout cabecalho = new LinearLayout(this);
+        cabecalho.setOrientation(LinearLayout.HORIZONTAL);
+        cabecalho.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titulos = new LinearLayout(this);
+        titulos.setOrientation(LinearLayout.VERTICAL);
+        titulos.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titulos.addView(texto("🌳 Yggdrasil Esp32", 26, TEXTO, true));
+        titulos.addView(texto("Regras estilo MacroDroid para o ESP32-S3, pelo cabo OTG.",
                 14, TEXTO_FRACO, false));
+        cabecalho.addView(titulos);
+        Button engrenagem = new Button(this);
+        engrenagem.setText("⚙️");
+        engrenagem.setTextSize(24);
+        engrenagem.setAllCaps(false);
+        engrenagem.setContentDescription("Configurações");
+        engrenagem.setBackground(fundoArredondado(CARTAO, 14));
+        LinearLayout.LayoutParams lpEngrenagem = new LinearLayout.LayoutParams(dp(56), dp(56));
+        lpEngrenagem.setMargins(dp(8), 0, 0, 0);
+        engrenagem.setLayoutParams(lpEngrenagem);
+        engrenagem.setOnClickListener(v -> abrirConfiguracoes());
+        cabecalho.addView(engrenagem);
+        raiz.addView(cabecalho);
 
         LinearLayout cConexao = cartao(raiz, "🔌 Conexão OTG");
         statusConexao = texto("Não conectado", 15, TEXTO_FRACO, false);
@@ -285,13 +304,31 @@ public class MainActivity extends Activity {
                 + "(uma vez só, pelo computador). Depois, tudo vai por aqui.",
                 13, TEXTO_FRACO, false));
 
-        LinearLayout cAtualizar = cartao(raiz, "🔄 Atualizar app");
+        LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa");
+        console = texto("", 12, Color.rgb(200, 230, 201), false);
+        console.setTypeface(Typeface.MONOSPACE);
+        consoleScroll = new ScrollView(this);
+        consoleScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        consoleScroll.addView(console);
+        cConsole.addView(consoleScroll);
+        Button bLimpar = botao("Limpar console", false);
+        bLimpar.setOnClickListener(v -> console.setText(""));
+        cConsole.addView(bLimpar);
+
+        setContentView(scroll);
+    }
+
+    private void abrirConfiguracoes() {
+        LinearLayout conteudo = new LinearLayout(this);
+        conteudo.setOrientation(LinearLayout.VERTICAL);
+        conteudo.setPadding(dp(20), dp(8), dp(20), dp(4));
         TextView estadoAtualizar = texto(
-                "Versao instalada: " + Atualizador.versaoAtual(this)
-                        + ". O botao confere a ultima versao publicada no GitHub "
+                "Versão instalada: " + Atualizador.versaoAtual(this)
+                        + ". O botão confere a última versão publicada no GitHub "
                         + "e instala por cima, mantendo as regras salvas.",
                 13, TEXTO_FRACO, false);
-        cAtualizar.addView(estadoAtualizar);
+        conteudo.addView(estadoAtualizar);
         Button bAtualizar = botao("🔄 Atualizar", true);
         bAtualizar.setOnClickListener(v -> {
             bAtualizar.setEnabled(false);
@@ -316,25 +353,17 @@ public class MainActivity extends Activity {
                 bAtualizar.setText("🔄 Atualizar");
             }
         });
-        cAtualizar.addView(bAtualizar);
+        conteudo.addView(bAtualizar);
         Button bGithub = botao("Ver projeto no GitHub", false);
         bGithub.setOnClickListener(v -> startActivity(new Intent(
                 Intent.ACTION_VIEW, android.net.Uri.parse(Atualizador.URL_ACTIONS))));
-        cAtualizar.addView(bGithub);
+        conteudo.addView(bGithub);
 
-        LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa");
-        console = texto("", 12, Color.rgb(200, 230, 201), false);
-        console.setTypeface(Typeface.MONOSPACE);
-        consoleScroll = new ScrollView(this);
-        consoleScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
-        consoleScroll.addView(console);
-        cConsole.addView(consoleScroll);
-        Button bLimpar = botao("Limpar console", false);
-        bLimpar.setOnClickListener(v -> console.setText(""));
-        cConsole.addView(bLimpar);
-
-        setContentView(scroll);
+        new AlertDialog.Builder(this)
+                .setTitle("⚙️ Configurações")
+                .setView(conteudo)
+                .setPositiveButton("Fechar", null)
+                .show();
     }
 
     private void log(String s) {
