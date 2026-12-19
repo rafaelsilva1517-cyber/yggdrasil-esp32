@@ -1,0 +1,57 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK (platform 34 + build-tools)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Restaurar chave de assinatura
+        uses: actions/cache@v4
+        with:
+          path: android/debug.keystore
+          key: ygg-esp32-keystore-v1
+
+      - name: Testes do motor de regras
+        run: python3 -m unittest discover -s testes
+
+      - name: Compilar APK
+        env:
+          VERSION_NAME: 0.2.${{ github.run_number }}
+          VERSION_CODE: ${{ 1000 + github.run_number }}
+        run: bash android/build.sh
+
+      - name: Guardar APK do build
+        uses: actions/upload-artifact@v4
+        with:
+          name: yggdrasil-esp32-apk
+          path: android/out/Yggdrasil-Esp32.apk
+
+      - name: Publicar release com o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v0.2.${{ github.run_number }}"
+          gh release create "$TAG" android/out/Yggdrasil-Esp32.apk \
+            --title "Yggdrasil Esp32 $TAG" \
+            --notes "Build automatico da main (commit ${{ github.sha }}). O botao Atualizar do app baixa esta versao." \
+          || gh release upload "$TAG" android/out/Yggdrasil-Esp32.apk --clobber
