@@ -4,12 +4,16 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <!-- Botao Atualizar: conferir/baixar a ultima release do GitHub -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Placa por Wi-Fi: descobrir na rede local e falar HTTP com ela -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:label="Yggdrasil Esp32"
         android:icon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
-        android:allowBackup="true">
+        android:allowBackup="true"
+        android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"

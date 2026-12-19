@@ -37,6 +37,12 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -72,6 +78,11 @@ public class MainActivity extends Activity {
     private EditText campoWifiSenha;
     private CheckBox caixaWifiIncluir;
     private CheckBox caixaWifiLembrar;
+    private EditText campoIpPlaca;
+    private TextView statusPlacaWifi;
+    private Button bTerminalWifi;
+    private volatile boolean terminalWifiLigado = false;
+    private volatile int ultimoLogWifi = 0;
     private volatile boolean silenciarConsole = false;
     private final List<RegraUi> regras = new ArrayList<>();
     private BroadcastReceiver usbReceiver;
@@ -132,6 +143,7 @@ public class MainActivity extends Activity {
         if (usbReceiver != null) {
             try { unregisterReceiver(usbReceiver); } catch (Exception ignored) { }
         }
+        terminalWifiLigado = false;
         serial.fechar();
         super.onDestroy();
     }
@@ -344,6 +356,36 @@ public class MainActivity extends Activity {
         bApagarWifi.setOnClickListener(v -> confirmarApagarWifi());
         cWifi.addView(bApagarWifi);
         carregarWifiSalvo();
+
+        LinearLayout cPlacaWifi = cartao(raiz, "📡 Placa por Wi-Fi");
+        cPlacaWifi.addView(texto("Com a placa na mesma rede Wi-Fi do celular: "
+                + "veja o terminal e mande regras sem o cabo. Primeira vez, "
+                + "mande o Wi-Fi pelo OTG (cartão acima) e atualize o firmware.",
+                13, TEXTO_FRACO, false));
+        campoIpPlaca = campo(cPlacaWifi, null, null, "IP da placa", "", false);
+        campoIpPlaca.setHint("Ex.: 192.168.1.50 (ou toque em Procurar)");
+        campoIpPlaca.setSingleLine(true);
+        campoIpPlaca.setInputType(InputType.TYPE_CLASS_TEXT);
+        campoIpPlaca.setText(getSharedPreferences("ygg-esp32", MODE_PRIVATE)
+                .getString("placa_ip", ""));
+        statusPlacaWifi = texto("Placa por Wi-Fi: não procurada ainda.",
+                14, TEXTO_FRACO, false);
+        cPlacaWifi.addView(statusPlacaWifi);
+        Button bProcurar = botao("🔎 Procurar placa na rede", true);
+        bProcurar.setOnClickListener(v -> procurarPlaca());
+        cPlacaWifi.addView(bProcurar);
+        bTerminalWifi = botao("🖥️ Ver terminal por Wi-Fi", false);
+        bTerminalWifi.setOnClickListener(v -> alternarTerminalWifi());
+        cPlacaWifi.addView(bTerminalWifi);
+        Button bRegrasWifi = botao("📤 Enviar regras por Wi-Fi", false);
+        bRegrasWifi.setOnClickListener(v -> enviarRegrasWifi());
+        cPlacaWifi.addView(bRegrasWifi);
+        Button bReiniciarWifi = botao("Reiniciar placa por Wi-Fi", false);
+        bReiniciarWifi.setOnClickListener(v -> emSegundoPlano(() -> {
+            httpPlaca("POST", "/reiniciar", "");
+            log("[wifi] Reinício enviado para a placa.");
+        }));
+        cPlacaWifi.addView(bReiniciarWifi);
 
         LinearLayout cRegras = cartao(raiz, "⚙️ Regras");
         cRegras.addView(texto("Monte: SE acontecer isto → FAÇA aquilo. "
@@ -581,11 +623,15 @@ public class MainActivity extends Activity {
         caixaWifiLembrar.setChecked(lembrar);
         caixaWifiIncluir.setChecked(prefs.getBoolean("wifi_incluir", true));
         if (lembrar) campoWifiSenha.setText(prefs.getString("wifi_senha", ""));
+        if (campoIpPlaca != null) campoIpPlaca.setText(prefs.getString("placa_ip", ""));
     }
 
     private void salvarWifiPrefs() {
         SharedPreferences.Editor e = getSharedPreferences("ygg-esp32", MODE_PRIVATE).edit();
         e.putString("wifi_ssid", campoWifiSsid.getText().toString().trim());
+        if (campoIpPlaca != null) {
+            e.putString("placa_ip", campoIpPlaca.getText().toString().trim());
+        }
         e.putBoolean("wifi_incluir", caixaWifiIncluir.isChecked());
         e.putBoolean("wifi_lembrar_senha", caixaWifiLembrar.isChecked());
         if (caixaWifiLembrar.isChecked()) {
@@ -697,6 +743,171 @@ public class MainActivity extends Activity {
         serial.escrever("\u0002"); // sair do raw REPL
         Thread.sleep(300);
         serial.escrever("import machine; machine.reset()\r\n");
+    }
+
+
+    // ---------------- placa por Wi-Fi (terminal e regras, rede local) ----------------
+
+    private String ipPlaca() throws Exception {
+        String ip = campoIpPlaca.getText().toString().trim();
+        if (ip.isEmpty()) {
+            throw new Exception("Preencha o IP da placa ou toque em Procurar placa na rede");
+        }
+        return ip;
+    }
+
+    private void statusPlaca(String s) {
+        runOnUiThread(() -> statusPlacaWifi.setText(s));
+    }
+
+    /** HTTP simples para a placa na rede local (porta 8080, sem senha por enquanto). */
+    private String httpPlaca(String metodo, String caminho, String corpo) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(
+                "http://" + ipPlaca() + ":8080" + caminho).openConnection();
+        c.setConnectTimeout(4000);
+        c.setReadTimeout(6000);
+        c.setRequestMethod(metodo);
+        if ("POST".equals(metodo)) {
+            byte[] dados = corpo.getBytes(StandardCharsets.UTF_8);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setFixedLengthStreamingMode(dados.length);
+            try (OutputStream out = c.getOutputStream()) { out.write(dados); }
+        }
+        int codigo = c.getResponseCode();
+        InputStream in = codigo >= 400 ? c.getErrorStream() : c.getInputStream();
+        String resposta = "";
+        if (in != null) {
+            try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                resposta = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+        if (codigo >= 400) {
+            throw new Exception("Placa respondeu " + codigo + ": " + resposta);
+        }
+        return resposta;
+    }
+
+    /** Descoberta UDP: pergunta na rede, a placa responde nome+IP. */
+    private void procurarPlaca() {
+        emSegundoPlano(() -> {
+            statusPlaca("Procurando placa na rede…");
+            log("[wifi] Procurando placa na rede (UDP 8266)…");
+            try (DatagramSocket udp = new DatagramSocket()) {
+                udp.setBroadcast(true);
+                udp.setSoTimeout(3000);
+                byte[] pergunta = "YGG-ESP32?".getBytes(StandardCharsets.UTF_8);
+                udp.send(new DatagramPacket(pergunta, pergunta.length,
+                        InetAddress.getByName("255.255.255.255"), 8266));
+                byte[] buf = new byte[256];
+                DatagramPacket resposta = new DatagramPacket(buf, buf.length);
+                udp.receive(resposta);
+                String texto = new String(resposta.getData(), 0, resposta.getLength(),
+                        StandardCharsets.UTF_8);
+                String[] partes = texto.split("\\|");
+                if (partes.length < 3 || !"YGG-ESP32".equals(partes[0])) {
+                    throw new Exception("Resposta estranha na rede: " + texto);
+                }
+                String nome = partes[1];
+                String ip = partes[2].trim();
+                runOnUiThread(() -> campoIpPlaca.setText(ip));
+                salvarWifiPrefs();
+                statusPlaca("Placa encontrada: " + nome + " — " + ip);
+                log("[wifi] Placa encontrada: " + nome + " em " + ip);
+            } catch (java.net.SocketTimeoutException e) {
+                statusPlaca("Nenhuma placa respondeu. Confira: mesma rede Wi-Fi, "
+                        + "placa ligada e firmware atualizado pelo OTG uma vez.");
+                log("[wifi] Nenhuma placa respondeu na descoberta.");
+            }
+        });
+    }
+
+    private void alternarTerminalWifi() {
+        if (terminalWifiLigado) {
+            terminalWifiLigado = false;
+            bTerminalWifi.setText("🖥️ Ver terminal por Wi-Fi");
+            statusPlaca("Terminal por Wi-Fi desligado.");
+            return;
+        }
+        final String ip;
+        try {
+            ip = ipPlaca();
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        salvarWifiPrefs();
+        terminalWifiLigado = true;
+        ultimoLogWifi = 0;
+        bTerminalWifi.setText("⏹️ Parar terminal por Wi-Fi");
+        statusPlaca("Terminal por Wi-Fi ligado (" + ip + ") — veja o Console abaixo.");
+        log("[wifi] Terminal por Wi-Fi ligado: " + ip);
+        new Thread(() -> {
+            int falhas = 0;
+            while (terminalWifiLigado) {
+                try {
+                    JSONObject r = new JSONObject(
+                            httpPlaca("GET", "/log?desde=" + ultimoLogWifi, ""));
+                    int ultimo = r.optInt("ultimo", ultimoLogWifi);
+                    if (ultimo < ultimoLogWifi) ultimoLogWifi = 0; // placa reiniciou
+                    JSONArray linhas = r.optJSONArray("linhas");
+                    if (linhas != null) {
+                        for (int i = 0; i < linhas.length(); i++) {
+                            JSONArray linha = linhas.getJSONArray(i);
+                            ultimoLogWifi = Math.max(ultimoLogWifi, linha.getInt(0));
+                            log("[wifi] " + linha.getString(1));
+                        }
+                    }
+                    falhas = 0;
+                    Thread.sleep(1500);
+                } catch (Exception e) {
+                    if (!terminalWifiLigado) break;
+                    falhas++;
+                    if (falhas == 1) {
+                        log("[wifi] Terminal sem resposta (" + e.getMessage()
+                                + ") — tentando de novo…");
+                    }
+                    if (falhas >= 10) {
+                        terminalWifiLigado = false;
+                        runOnUiThread(() -> {
+                            bTerminalWifi.setText("🖥️ Ver terminal por Wi-Fi");
+                            statusPlaca("Terminal por Wi-Fi parou: placa nao respondeu. "
+                                    + "Confira o IP e a rede.");
+                        });
+                        log("[wifi] Terminal por Wi-Fi parou (placa nao respondeu).");
+                        break;
+                    }
+                    try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
+                }
+            }
+        }, "ygg-terminal-wifi").start();
+    }
+
+    private void enviarRegrasWifi() {
+        final JSONObject cfg;
+        try {
+            ipPlaca();
+            cfg = gerarConfig();
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        salvar();
+        salvarWifiPrefs();
+        emSegundoPlano(() -> {
+            log("[wifi] Enviando regras por Wi-Fi…");
+            String resposta = httpPlaca("POST", "/config", cfg.toString());
+            ultimoLogWifi = 0; // a placa reinicia com as regras novas
+            log("[wifi] Regras enviadas por Wi-Fi: " + resposta
+                    + " — placa reiniciando.");
+            statusPlaca("Regras enviadas por Wi-Fi. Placa reiniciando…");
+            runOnUiThread(() -> Toast.makeText(this,
+                    "Regras enviadas por Wi-Fi! A placa reiniciou.",
+                    Toast.LENGTH_LONG).show());
+        });
     }
 
     // ---------------- gerar config.json ----------------

@@ -74,6 +74,11 @@ Se algo falhar, mandar o texto do console: é ele que diz onde parou
   conforme o uso.
 - Relógio da placa sem bateria: se ficar sem energia, a hora volta para a
   do último envio (ou NTP, se o Wi-Fi estiver configurado pelo cartão Wi-Fi do app). Reenviar as regras acerta.
-- Segurança simples por enquanto: sem senha, acesso físico pelo cabo.
+- Placa por Wi-Fi: depois da primeira vez pelo OTG (Wi-Fi + firmware),
+  o cartão **📡 Placa por Wi-Fi** acha a placa na rede (Procurar),
+  mostra o terminal no Console e manda regras/reinício sem o cabo.
+  Celular e placa precisam estar na mesma rede.
+- Segurança simples por enquanto: servidor local sem senha, só rede de
+  casa (nunca expor na internet).
   Depois: pinos protegidos, confirmação para relé, backup das regras na
   YGGDRASIL.

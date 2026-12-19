@@ -10,7 +10,7 @@ segurança reforçada depois**, igual foi com a YGGDRASIL.
 
 | Pasta | O que é |
 |---|---|
-| `android/` | **App Yggdrasil Esp32** (APK em `android/out/`): conecta no ESP32-S3 pelo cabo OTG, editor MacroDroid (sensor de luz, relógio), cartão Wi-Fi (rede/senha pelo OTG), envia firmware+regras e mostra o console. Guia: `android/GUIA.md`. |
+| `android/` | **App Yggdrasil Esp32** (APK em `android/out/`): conecta no ESP32-S3 pelo cabo OTG, editor MacroDroid (sensor de luz, relógio), cartão Wi-Fi (rede/senha pelo OTG), placa por Wi-Fi (descoberta na rede, terminal e regras sem cabo), envia firmware+regras e mostra o console. Guia: `android/GUIA.md`. |
 | `editor/index.html` | Editor visual (abre no navegador, sem internet). Monta as regras e baixa o `config.json`. |
 | `firmware/main.py` + `firmware/engine.py` | Firmware MicroPython: lê `config.json` e executa as regras na placa. |
 | `firmware/segredos.exemplo.py` | Modelo de Wi-Fi/MQTT. Copiar como `segredos.py` **na placa**. |
@@ -65,8 +65,13 @@ placa uma vez pelo computador.
 4. Reiniciar a placa: o LED pisca uma vez (regra de boot). Apertar o
    botão alterna o LED e conta no log serial.
 5. Wi-Fi/MQTT (opcional): Wi-Fi pelo cartão do app; MQTT/manual criando
-   `segredos.py` na placa a partir do exemplo (o envio de Wi-Fi preserva o MQTT). Com Wi-Fi, o webhook responde em
-   `http://<ip-da-placa>:8080/hook/rele` e o relógio sincroniza
+   `segredos.py` na placa a partir do exemplo (o envio de Wi-Fi preserva o MQTT). Com Wi-Fi, a placa abre o servidor local na porta 8080 (só rede de
+   casa): webhook em `http://<ip-da-placa>:8080/hook/rele`, terminal em
+   `/log`, regras novas via `POST /config` (valida, grava e reinicia),
+   `/ping` e `/reiniciar`; descoberta por UDP 8266 (o app acha a placa
+   pelo botão **Procurar placa na rede**). No app, o cartão
+   **📡 Placa por Wi-Fi** mostra o terminal e manda regras sem o cabo —
+   primeira vez ainda é pelo OTG (Wi-Fi + firmware). O relógio sincroniza
    (horário em UTC no MVP — ajustar o fuso nas regras de horário).
 
 ## O que as regras sabem fazer (MVP)
@@ -83,9 +88,9 @@ placa uma vez pelo computador.
 
 ## Segurança — estado atual e depois
 
-Agora: webhook local **sem senha** (só rede de casa, nunca expor na
-internet), segredos só no `segredos.py` da placa (Wi-Fi enviado pelo OTG com o
-console silenciado na gravação), nada de senha no JSON de regras nem no GitHub. Depois (fila combinada): senha/token no webhook, lista de
+Agora: servidor local **sem senha** (webhook/terminal/regras, só rede de
+casa, nunca expor na internet), segredos só no `segredos.py` da placa (Wi-Fi enviado pelo OTG com o
+console silenciado na gravação), nada de senha no JSON de regras nem no GitHub. Depois (fila combinada): senha/token no servidor local, lista de
 pinos protegidos, modo seguro se uma regra travar, backup/versionamento
 das regras e integração com a YGGDRASIL (dispositivo como item da
 árvore, estado e última execução visíveis, abrir o editor de lá).
