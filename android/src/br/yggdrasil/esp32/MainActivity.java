@@ -152,17 +152,42 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout cartao(LinearLayout pai, String titulo) {
+        return cartao(pai, titulo, true);
+    }
+
+    /** Cartao compacto e recolhivel: tocar no titulo recolhe/expande o corpo. */
+    private LinearLayout cartao(LinearLayout pai, String titulo, boolean expandido) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(fundoArredondado(CARTAO, 18));
-        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(6), 0, dp(6));
+        lp.setMargins(0, dp(4), 0, dp(4));
         c.setLayoutParams(lp);
-        if (titulo != null) c.addView(texto(titulo, 18, TEXTO, true));
+        LinearLayout corpo = new LinearLayout(this);
+        corpo.setOrientation(LinearLayout.VERTICAL);
+        if (titulo != null) {
+            LinearLayout cabecalho = new LinearLayout(this);
+            cabecalho.setOrientation(LinearLayout.HORIZONTAL);
+            cabecalho.setGravity(Gravity.CENTER_VERTICAL);
+            TextView t = texto(titulo, 18, TEXTO, true);
+            t.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            cabecalho.addView(t);
+            TextView seta = texto(expandido ? "▾" : "▸", 20, TEXTO_FRACO, true);
+            cabecalho.addView(seta);
+            corpo.setVisibility(expandido ? View.VISIBLE : View.GONE);
+            cabecalho.setOnClickListener(v -> {
+                boolean abrir = corpo.getVisibility() != View.VISIBLE;
+                corpo.setVisibility(abrir ? View.VISIBLE : View.GONE);
+                seta.setText(abrir ? "▾" : "▸");
+            });
+            c.addView(cabecalho);
+        }
+        c.addView(corpo);
         pai.addView(c);
-        return c;
+        return corpo;
     }
 
     private EditText campo(LinearLayout pai, RegraUi r, String chave, String rotulo,
@@ -304,7 +329,7 @@ public class MainActivity extends Activity {
                 + "(uma vez só, pelo computador). Depois, tudo vai por aqui.",
                 13, TEXTO_FRACO, false));
 
-        LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa");
+        LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa", false);
         console = texto("", 12, Color.rgb(200, 230, 201), false);
         console.setTypeface(Typeface.MONOSPACE);
         consoleScroll = new ScrollView(this);
@@ -397,12 +422,25 @@ public class MainActivity extends Activity {
         t.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         linha.addView(t);
+        TextView seta = texto("▾", 20, TEXTO_FRACO, true);
+        seta.setPadding(dp(8), 0, dp(8), 0);
+        linha.addView(seta);
+        View.OnClickListener recolher = v -> {
+            boolean abrir = r.cartao.getChildCount() > 1
+                    && r.cartao.getChildAt(1).getVisibility() != View.VISIBLE;
+            for (int i = 1; i < r.cartao.getChildCount(); i++) {
+                r.cartao.getChildAt(i).setVisibility(abrir ? View.VISIBLE : View.GONE);
+            }
+            seta.setText(abrir ? "▾" : "▸");
+        };
+        t.setOnClickListener(recolher);
+        seta.setOnClickListener(recolher);
         Button apagar = new Button(this);
         apagar.setText("🗑️");
         apagar.setAllCaps(false);
         apagar.setBackground(fundoArredondado(Color.rgb(80, 45, 45), 10));
         apagar.setOnClickListener(v -> {
-            listaRegras.removeView(r.cartao);
+            listaRegras.removeView((View) r.cartao.getParent());
             regras.remove(r);
             salvar();
         });
