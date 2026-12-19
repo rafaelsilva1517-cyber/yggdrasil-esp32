@@ -1,4 +1,5 @@
-# Copiar como segredos.py NA PLACA e preencher. Nunca subir segredos.py
+# Wi-Fi: preencher pelo cartao Wi-Fi do app Yggdrasil Esp32 (OTG).
+# Manual (alternativa): copiar como segredos.py NA PLACA e preencher. Nunca subir segredos.py
 # para repositorio nem mandar no chat. Sem este arquivo, as regras locais
 # (botao, intervalo, horario sem sincronizar) funcionam do mesmo jeito.
 WIFI_SSID = ""

@@ -68,9 +68,21 @@ public class MainActivity extends Activity {
     private TextView console;
     private ScrollView consoleScroll;
     private LinearLayout listaRegras;
+    private EditText campoWifiSsid;
+    private EditText campoWifiSenha;
+    private CheckBox caixaWifiIncluir;
+    private CheckBox caixaWifiLembrar;
+    private volatile boolean silenciarConsole = false;
     private final List<RegraUi> regras = new ArrayList<>();
     private BroadcastReceiver usbReceiver;
     private boolean ocupado = false;
+
+    /** Wi-Fi capturado na tela; a senha nunca entra no config.json nem no log. */
+    private static class WifiConfig {
+        final String ssid;
+        final String senha;
+        WifiConfig(String ssid, String senha) { this.ssid = ssid; this.senha = senha; }
+    }
 
     /** Uma regra na tela: campos guardados por nome. */
     private static class RegraUi {
@@ -87,7 +99,9 @@ public class MainActivity extends Activity {
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         serial = new UsbSerial(usbManager, new UsbSerial.Listener() {
             @Override public void onDados(String texto) {
-                runOnUiThread(() -> anexarConsole(texto));
+                // Durante a gravacao do segredos.py o REPL pode ecoar o script;
+                // nada disso vai para o console (a senha nao aparece nem codificada).
+                if (!silenciarConsole) runOnUiThread(() -> anexarConsole(texto));
             }
             @Override public void onErro(String mensagem) {
                 runOnUiThread(() -> log("[app] " + mensagem));
@@ -105,6 +119,12 @@ public class MainActivity extends Activity {
         if (intent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
             conectar();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (campoWifiSsid != null) salvarWifiPrefs();
     }
 
     @Override
@@ -290,6 +310,41 @@ public class MainActivity extends Activity {
         }));
         cConexao.addView(bReiniciar);
 
+        LinearLayout cWifi = cartao(raiz, "📶 Wi-Fi da placa");
+        cWifi.addView(texto("Mande a rede e a senha pelo cabo OTG. Elas vao direto "
+                + "para o segredos.py na placa: nao entram no config.json, "
+                + "no GitHub nem no console.", 13, TEXTO_FRACO, false));
+        campoWifiSsid = campo(cWifi, null, null, "Nome da rede (SSID)", "", false);
+        campoWifiSsid.setHint("Ex.: MinhaRede");
+        campoWifiSsid.setSingleLine(true);
+        campoWifiSenha = campo(cWifi, null, null, "Senha do Wi-Fi", "", false);
+        campoWifiSenha.setHint("Senha da rede (vazio = rede aberta)");
+        campoWifiSenha.setSingleLine(true);
+        campoWifiSenha.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Button bMostrarSenha = botao("👁️ Mostrar senha", false);
+        bMostrarSenha.setOnClickListener(v -> {
+            boolean oculta = (campoWifiSenha.getInputType()
+                    & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
+            campoWifiSenha.setInputType(InputType.TYPE_CLASS_TEXT | (oculta
+                    ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            campoWifiSenha.setSelection(campoWifiSenha.getText().length());
+            bMostrarSenha.setText(oculta ? "🙈 Ocultar senha" : "👁️ Mostrar senha");
+        });
+        cWifi.addView(bMostrarSenha);
+        caixaWifiIncluir = caixa(cWifi, null, null,
+                "Enviar Wi-Fi junto com firmware/regras", true);
+        caixaWifiLembrar = caixa(cWifi, null, null,
+                "Lembrar senha neste celular", false);
+        Button bEnviarWifi = botao("📶 Enviar só o Wi-Fi e reiniciar", true);
+        bEnviarWifi.setOnClickListener(v -> enviarSoWifi());
+        cWifi.addView(bEnviarWifi);
+        Button bApagarWifi = botao("Apagar Wi-Fi da placa", false);
+        bApagarWifi.setOnClickListener(v -> confirmarApagarWifi());
+        cWifi.addView(bApagarWifi);
+        carregarWifiSalvo();
+
         LinearLayout cRegras = cartao(raiz, "⚙️ Regras");
         cRegras.addView(texto("Monte: SE acontecer isto → FAÇA aquilo. "
                 + "Depois envie para a placa; ela executa sozinha, sem o celular.",
@@ -325,6 +380,8 @@ public class MainActivity extends Activity {
             }
         });
         cEnviar.addView(bJson);
+        cEnviar.addView(texto("Se o cartao Wi-Fi estiver preenchido e marcado, "
+                + "a rede/senha vao junto (arquivo separado, senha oculta).", 13, TEXTO_FRACO, false));
         cEnviar.addView(texto("Primeira vez: a placa precisa ter MicroPython gravado "
                 + "(uma vez só, pelo computador). Depois, tudo vai por aqui.",
                 13, TEXTO_FRACO, false));
@@ -513,6 +570,133 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return new int[]{hPadrao, mPadrao};
         }
+    }
+
+    // ---------------- Wi-Fi da placa (segredo, fora das regras) ----------------
+
+    private void carregarWifiSalvo() {
+        SharedPreferences prefs = getSharedPreferences("ygg-esp32", MODE_PRIVATE);
+        campoWifiSsid.setText(prefs.getString("wifi_ssid", ""));
+        boolean lembrar = prefs.getBoolean("wifi_lembrar_senha", false);
+        caixaWifiLembrar.setChecked(lembrar);
+        caixaWifiIncluir.setChecked(prefs.getBoolean("wifi_incluir", true));
+        if (lembrar) campoWifiSenha.setText(prefs.getString("wifi_senha", ""));
+    }
+
+    private void salvarWifiPrefs() {
+        SharedPreferences.Editor e = getSharedPreferences("ygg-esp32", MODE_PRIVATE).edit();
+        e.putString("wifi_ssid", campoWifiSsid.getText().toString().trim());
+        e.putBoolean("wifi_incluir", caixaWifiIncluir.isChecked());
+        e.putBoolean("wifi_lembrar_senha", caixaWifiLembrar.isChecked());
+        if (caixaWifiLembrar.isChecked()) {
+            e.putString("wifi_senha", campoWifiSenha.getText().toString());
+        } else {
+            e.remove("wifi_senha");
+        }
+        e.apply();
+    }
+
+    /** Le e valida o cartao Wi-Fi. Retorna null se nao e para enviar. */
+    private WifiConfig lerWifiParaEnviar(boolean obrigatorio) throws Exception {
+        String ssid = campoWifiSsid.getText().toString().trim();
+        String senha = campoWifiSenha.getText().toString();
+        if (ssid.isEmpty()) {
+            if (obrigatorio) throw new Exception("Preencha o nome da rede (SSID) do Wi-Fi");
+            return null;
+        }
+        if (ssid.getBytes(StandardCharsets.UTF_8).length > 32) {
+            throw new Exception("Nome da rede muito longo (maximo 32 bytes)");
+        }
+        if (!senha.isEmpty() && (senha.length() < 8 || senha.length() > 63)) {
+            throw new Exception("Senha do Wi-Fi deve ter de 8 a 63 caracteres "
+                    + "(ou ficar vazia em rede aberta)");
+        }
+        return new WifiConfig(ssid, senha);
+    }
+
+    private void enviarSoWifi() {
+        final WifiConfig wifi;
+        try {
+            wifi = lerWifiParaEnviar(true);
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        salvarWifiPrefs();
+        emSegundoPlano(() -> {
+            exigirConexao();
+            log("[app] Enviando Wi-Fi (senha oculta)…");
+            entrarRawRepl();
+            gravarSegredosWifi(wifi);
+            sairRawReplEReiniciar();
+            log("[app] Wi-Fi enviado. Placa reiniciando — veja o IP no console.");
+            runOnUiThread(() -> Toast.makeText(this,
+                    "Wi-Fi enviado! A placa reiniciou.", Toast.LENGTH_LONG).show());
+        });
+    }
+
+    private void confirmarApagarWifi() {
+        new AlertDialog.Builder(this)
+                .setTitle("Apagar Wi-Fi da placa?")
+                .setMessage("A placa esquece a rede e a senha salvas nela "
+                        + "(configuracao de MQTT e mantida) e reinicia.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Apagar", (d, w) -> emSegundoPlano(() -> {
+                    exigirConexao();
+                    log("[app] Apagando Wi-Fi da placa…");
+                    entrarRawRepl();
+                    gravarSegredosWifi(new WifiConfig("", ""));
+                    sairRawReplEReiniciar();
+                    log("[app] Wi-Fi apagado da placa. Reiniciando…");
+                }))
+                .show();
+    }
+
+    /**
+     * Grava WIFI_SSID/WIFI_SENHA no segredos.py da placa, preservando o resto
+     * (MQTT etc.) que ja estiver la. Console silenciado e buffer limpo para a
+     * senha nao aparecer nem codificada em log/print.
+     */
+    private void gravarSegredosWifi(WifiConfig wifi) throws Exception {
+        String ssidB64 = Base64.encodeToString(
+                wifi.ssid.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        String senhaB64 = Base64.encodeToString(
+                wifi.senha.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        String script = "import ubinascii\n"
+                + "_d={}\n"
+                + "try:\n"
+                + " exec(open('segredos.py').read(),{},_d)\n"
+                + "except Exception:\n"
+                + " pass\n"
+                + "_d['WIFI_SSID']=ubinascii.a2b_base64('" + ssidB64 + "').decode()\n"
+                + "_d['WIFI_SENHA']=ubinascii.a2b_base64('" + senhaB64 + "').decode()\n"
+                + "_f=open('segredos.py','w')\n"
+                + "for _k in sorted(_d):\n"
+                + " if not _k.startswith('_'):\n"
+                + "  _f.write(_k+'='+repr(_d[_k])+'\\n')\n"
+                + "_f.close()\n"
+                + "print('OK segredos.py')\n";
+        silenciarConsole = true;
+        try {
+            serial.marcarRx();
+            serial.escrever(script);
+            serial.escrever("\u0004"); // Ctrl-D: executa no raw REPL
+            if (!serial.esperarPor("OK segredos.py", 30000)) {
+                throw new Exception("Falha ao gravar o Wi-Fi na placa");
+            }
+            serial.esperarPor(">", 3000);
+            Thread.sleep(300); // deixa o eco terminar ainda silenciado
+            serial.limparRx();
+        } finally {
+            silenciarConsole = false;
+        }
+        log("[app] Wi-Fi gravado na placa (senha oculta)");
+    }
+
+    private void sairRawReplEReiniciar() throws Exception {
+        serial.escrever("\u0002"); // sair do raw REPL
+        Thread.sleep(300);
+        serial.escrever("import machine; machine.reset()\r\n");
     }
 
     // ---------------- gerar config.json ----------------
@@ -804,13 +988,16 @@ public class MainActivity extends Activity {
 
     private void enviar(boolean comFirmware) {
         final JSONObject cfg;
+        final WifiConfig wifi;
         try {
             cfg = gerarConfig();
+            wifi = caixaWifiIncluir.isChecked() ? lerWifiParaEnviar(false) : null;
         } catch (Exception e) {
             Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
             return;
         }
         salvar();
+        salvarWifiPrefs();
         emSegundoPlano(() -> {
             exigirConexao();
             log("[app] Enviando " + (comFirmware ? "firmware + regras" : "regras") + "…");
@@ -820,9 +1007,8 @@ public class MainActivity extends Activity {
                 gravarArquivo("main.py", lerAsset("main.py"));
             }
             gravarArquivo("config.json", cfg.toString().getBytes(StandardCharsets.UTF_8));
-            serial.escrever("\u0002"); // sair do raw REPL
-            Thread.sleep(300);
-            serial.escrever("import machine; machine.reset()\r\n");
+            if (wifi != null) gravarSegredosWifi(wifi);
+            sairRawReplEReiniciar();
             log("[app] Enviado. Placa reiniciando — veja as regras no console.");
             runOnUiThread(() -> Toast.makeText(this,
                     "Enviado! A placa reiniciou com as regras.", Toast.LENGTH_LONG).show());

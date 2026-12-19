@@ -242,6 +242,11 @@ public class UsbSerial {
         }
     }
 
+    /** Apaga o buffer recebido (usado apos gravar segredo, para nao restar copia). */
+    public void limparRx() {
+        synchronized (rx) { rx.setLength(0); rxMarca = 0; }
+    }
+
     public String rxDesdeMarca() {
         synchronized (rx) {
             return rx.substring(Math.min(rxMarca, rx.length()));

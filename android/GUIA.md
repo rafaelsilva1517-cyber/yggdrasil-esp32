@@ -24,10 +24,17 @@ Recompilar: `./build.sh` (usa a toolchain em `../.toolchain`).
      pino Y, com opção de desligar depois de N minutos. A hora do celular
      vai junto no envio e acerta o relógio da placa.
    - Quantas regras quiser dos dois tipos; ficam salvas no celular.
-3. **Enviar firmware + regras** — grava `engine.py`, `main.py` (firmware
+3. **📶 Wi-Fi da placa** — nome da rede (SSID) e senha pelo cabo OTG:
+   **Enviar só o Wi-Fi e reiniciar**, ou deixar marcado para ir junto com
+   firmware/regras. A senha vai direto para o `segredos.py` na placa
+   (preserva o MQTT que já estiver lá), com o console silenciado na
+   gravação: não aparece no console, não entra no `config.json` nem no
+   GitHub. No celular, só fica salva se marcar **Lembrar senha**.
+   **Apagar Wi-Fi da placa** faz a placa esquecer rede/senha.
+4. **Enviar firmware + regras** — grava `engine.py`, `main.py` (firmware
    embutido no APK) e `config.json` na placa pelo REPL do MicroPython e
    reinicia. **Enviar só as regras** troca só o `config.json`.
-4. **Console da placa** — mostra o log serial (`[ygg] …`), leitura do
+5. **Console da placa** — mostra o log serial (`[ygg] …`), leitura do
    sensor e erros. Botões: desconectar, reiniciar placa, limpar console,
    ver o JSON gerado.
 
@@ -66,8 +73,7 @@ Se algo falhar, mandar o texto do console: é ele que diz onde parou
   (botão, intervalo, MQTT, webhook, PWM…); novos cartões entram no editor
   conforme o uso.
 - Relógio da placa sem bateria: se ficar sem energia, a hora volta para a
-  do último envio (ou NTP, se o Wi-Fi estiver configurado no
-  `segredos.py`). Reenviar as regras acerta.
+  do último envio (ou NTP, se o Wi-Fi estiver configurado pelo cartão Wi-Fi do app). Reenviar as regras acerta.
 - Segurança simples por enquanto: sem senha, acesso físico pelo cabo.
   Depois: pinos protegidos, confirmação para relé, backup das regras na
   YGGDRASIL.

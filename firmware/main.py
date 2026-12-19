@@ -1,6 +1,6 @@
 # YGG-ESP32 — firmware MicroPython para ESP32-S3 (MVP funcional).
 # Copiar para a placa: main.py, engine.py, config.json
-# Opcional: segredos.py (Wi-Fi/MQTT) a partir de segredos.exemplo.py
+# Opcional: segredos.py (Wi-Fi/MQTT) — Wi-Fi vai pelo cartao Wi-Fi do app (OTG)
 # Seguranca ainda simples (decisao do Rafael: funcionar primeiro):
 # webhook local sem senha — usar so na rede de casa, nao expor na internet.
 import json
@@ -106,7 +106,7 @@ def acertar_relogio(cfg):
 def conectar_wifi(cfg=None):
     ssid = cfg_local("WIFI_SSID")
     if not ssid:
-        print("[ygg] sem Wi-Fi configurado (segredos.py) — regras locais funcionam")
+        print("[ygg] sem Wi-Fi configurado (cartao Wi-Fi do app) — regras locais funcionam")
         return None
     import network
     wlan = network.WLAN(network.STA_IF)
