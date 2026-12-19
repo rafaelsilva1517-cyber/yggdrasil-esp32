@@ -1,0 +1,16 @@
+{"schema": "ygg-esp32/1",
+ "dispositivo": {"id": "ygg-esp32-01", "nome": "ESP32-S3 (Yggdrasil Esp32)"},
+ "variaveis": {},
+ "regras": [
+  {"id": "regra-1", "nome": "Luz acende a saída", "ativo": true,
+   "gatilho": {"tipo": "analogico", "pino": 4, "op": ">", "valor": 2000},
+   "condicoes": [],
+   "acoes": [{"tipo": "gpio_ligar", "pino": 5},
+             {"tipo": "registrar", "texto": "Luz pino 4 = {sensor_4}"}]},
+  {"id": "regra-1-volta", "nome": "Luz acende a saída (volta)", "ativo": true,
+   "gatilho": {"tipo": "analogico", "pino": 4, "op": "<=", "valor": 2000},
+   "condicoes": [], "acoes": [{"tipo": "gpio_desligar", "pino": 5}]},
+  {"id": "regra-2", "nome": "Ligar na hora", "ativo": true,
+   "gatilho": {"tipo": "horario", "hora": "18:00"},
+   "condicoes": [], "acoes": [{"tipo": "gpio_ligar", "pino": 5}]}
+ ]}

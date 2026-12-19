@@ -1,0 +1,13 @@
+# Ferramentas e saidas locais (nunca vao para o GitHub)
+.toolchain/
+__pycache__/
+*.pyc
+android/build/
+android/out/
+android/debug.keystore
+*.apk
+*.idsig
+
+# Segredos da placa (Wi-Fi/MQTT): so o modelo .exemplo entra
+firmware/segredos.py
+segredos.py

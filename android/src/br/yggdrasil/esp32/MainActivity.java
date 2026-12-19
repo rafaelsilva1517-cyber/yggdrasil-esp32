@@ -1,0 +1,825 @@
+package br.yggdrasil.esp32;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.app.TimePickerDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Yggdrasil Esp32 — editor estilo MacroDroid para ESP32-S3 via cabo OTG.
+ * Funcional primeiro, seguranca depois (decisao do Rafael, 2026-12-19).
+ *
+ * Fluxo: conectar OTG -> montar regras (sensor de luz, relogio) ->
+ * "Enviar firmware + regras" grava main.py/engine.py/config.json na placa
+ * pelo REPL do MicroPython e reinicia. A placa executa sozinha depois.
+ */
+public class MainActivity extends Activity {
+    private static final String ACAO_USB = "br.yggdrasil.esp32.USB_PERMISSAO";
+    private static final int FUNDO = Color.rgb(18, 26, 18);
+    private static final int CARTAO = Color.rgb(35, 48, 35);
+    private static final int VERDE = Color.rgb(76, 175, 80);
+    private static final int VERDE_ESCURO = Color.rgb(46, 125, 50);
+    private static final int TEXTO = Color.rgb(232, 245, 233);
+    private static final int TEXTO_FRACO = Color.rgb(165, 190, 168);
+
+    private UsbManager usbManager;
+    private UsbSerial serial;
+    private TextView statusConexao;
+    private TextView console;
+    private ScrollView consoleScroll;
+    private LinearLayout listaRegras;
+    private final List<RegraUi> regras = new ArrayList<>();
+    private BroadcastReceiver usbReceiver;
+    private boolean ocupado = false;
+
+    /** Uma regra na tela: campos guardados por nome. */
+    private static class RegraUi {
+        String tipo; // "luz" ou "relogio"
+        LinearLayout cartao;
+        final Map<String, EditText> campos = new HashMap<>();
+        final Map<String, Spinner> escolhas = new HashMap<>();
+        final Map<String, CheckBox> caixas = new HashMap<>();
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
+        serial = new UsbSerial(usbManager, new UsbSerial.Listener() {
+            @Override public void onDados(String texto) {
+                runOnUiThread(() -> anexarConsole(texto));
+            }
+            @Override public void onErro(String mensagem) {
+                runOnUiThread(() -> log("[app] " + mensagem));
+            }
+        });
+        montarTela();
+        registrarReceiverUsb();
+        carregarSalvo();
+        if (regras.isEmpty()) {
+            adicionarRegraLuz(null);
+            adicionarRegraRelogio(null);
+        }
+        log("[app] Yggdrasil Esp32 pronto. Ligue o ESP32-S3 no cabo OTG e toque em Conectar.");
+        Intent intent = getIntent();
+        if (intent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+            conectar();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (usbReceiver != null) {
+            try { unregisterReceiver(usbReceiver); } catch (Exception ignored) { }
+        }
+        serial.fechar();
+        super.onDestroy();
+    }
+
+    // ---------------- tela ----------------
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private GradientDrawable fundoArredondado(int cor, int raioDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(cor);
+        g.setCornerRadius(dp(raioDp));
+        return g;
+    }
+
+    private TextView texto(String s, int tamanho, int cor, boolean negrito) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(tamanho);
+        t.setTextColor(cor);
+        if (negrito) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private Button botao(String s, boolean principal) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextColor(principal ? Color.WHITE : TEXTO);
+        b.setBackground(fundoArredondado(principal ? VERDE_ESCURO : Color.rgb(55, 72, 55), 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private LinearLayout cartao(LinearLayout pai, String titulo) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(fundoArredondado(CARTAO, 18));
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(6), 0, dp(6));
+        c.setLayoutParams(lp);
+        if (titulo != null) c.addView(texto(titulo, 18, TEXTO, true));
+        pai.addView(c);
+        return c;
+    }
+
+    private EditText campo(LinearLayout pai, RegraUi r, String chave, String rotulo,
+                           String valor, boolean numero) {
+        pai.addView(texto(rotulo, 14, TEXTO_FRACO, false));
+        EditText e = new EditText(this);
+        e.setText(valor);
+        e.setTextColor(TEXTO);
+        e.setHintTextColor(TEXTO_FRACO);
+        e.setBackground(fundoArredondado(Color.rgb(24, 34, 24), 10));
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        if (numero) e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(8));
+        e.setLayoutParams(lp);
+        pai.addView(e);
+        if (r != null) r.campos.put(chave, e);
+        return e;
+    }
+
+    private Spinner escolha(LinearLayout pai, RegraUi r, String chave, String rotulo,
+                            String[] opcoes, int selecionado) {
+        pai.addView(texto(rotulo, 14, TEXTO_FRACO, false));
+        Spinner s = new Spinner(this);
+        ArrayAdapter<String> ad = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, opcoes);
+        s.setAdapter(ad);
+        s.setSelection(selecionado);
+        s.setBackground(fundoArredondado(Color.rgb(24, 34, 24), 10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(8));
+        s.setLayoutParams(lp);
+        pai.addView(s);
+        if (r != null) r.escolhas.put(chave, s);
+        return s;
+    }
+
+    private CheckBox caixa(LinearLayout pai, RegraUi r, String chave, String rotulo, boolean marcado) {
+        CheckBox c = new CheckBox(this);
+        c.setText(rotulo);
+        c.setTextColor(TEXTO);
+        c.setChecked(marcado);
+        pai.addView(c);
+        if (r != null) r.caixas.put(chave, c);
+        return c;
+    }
+
+    private void montarTela() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(FUNDO);
+        LinearLayout raiz = new LinearLayout(this);
+        raiz.setOrientation(LinearLayout.VERTICAL);
+        raiz.setPadding(dp(14), dp(14), dp(14), dp(24));
+        scroll.addView(raiz);
+
+        TextView titulo = texto("🌳 Yggdrasil Esp32", 26, TEXTO, true);
+        raiz.addView(titulo);
+        raiz.addView(texto("Regras estilo MacroDroid para o ESP32-S3, pelo cabo OTG.",
+                14, TEXTO_FRACO, false));
+
+        LinearLayout cConexao = cartao(raiz, "🔌 Conexão OTG");
+        statusConexao = texto("Não conectado", 15, TEXTO_FRACO, false);
+        cConexao.addView(statusConexao);
+        Button bConectar = botao("Conectar no ESP32 (OTG)", true);
+        bConectar.setOnClickListener(v -> conectar());
+        cConexao.addView(bConectar);
+        Button bDesconectar = botao("Desconectar", false);
+        bDesconectar.setOnClickListener(v -> {
+            serial.fechar();
+            statusConexao.setText("Não conectado");
+            log("[app] Desconectado.");
+        });
+        cConexao.addView(bDesconectar);
+        Button bReiniciar = botao("Reiniciar placa", false);
+        bReiniciar.setOnClickListener(v -> emSegundoPlano(() -> {
+            exigirConexao();
+            serial.escrever("\u0003\u0003import machine; machine.reset()\r\n");
+            log("[app] Reinicio enviado.");
+        }));
+        cConexao.addView(bReiniciar);
+
+        LinearLayout cRegras = cartao(raiz, "⚙️ Regras");
+        cRegras.addView(texto("Monte: SE acontecer isto → FAÇA aquilo. "
+                + "Depois envie para a placa; ela executa sozinha, sem o celular.",
+                14, TEXTO_FRACO, false));
+        listaRegras = new LinearLayout(this);
+        listaRegras.setOrientation(LinearLayout.VERTICAL);
+        cRegras.addView(listaRegras);
+        Button bNovaLuz = botao("＋ Nova regra: sensor de luz", false);
+        bNovaLuz.setOnClickListener(v -> adicionarRegraLuz(null));
+        cRegras.addView(bNovaLuz);
+        Button bNovoRelogio = botao("＋ Nova regra: relógio (hora)", false);
+        bNovoRelogio.setOnClickListener(v -> adicionarRegraRelogio(null));
+        cRegras.addView(bNovoRelogio);
+
+        LinearLayout cEnviar = cartao(raiz, "📤 Enviar para a placa");
+        Button bEnviarTudo = botao("Enviar firmware + regras", true);
+        bEnviarTudo.setOnClickListener(v -> enviar(true));
+        cEnviar.addView(bEnviarTudo);
+        Button bEnviarRegras = botao("Enviar só as regras (config)", false);
+        bEnviarRegras.setOnClickListener(v -> enviar(false));
+        cEnviar.addView(bEnviarRegras);
+        Button bJson = botao("Ver JSON das regras", false);
+        bJson.setOnClickListener(v -> {
+            try {
+                String json = gerarConfig().toString(2);
+                new AlertDialog.Builder(this)
+                        .setTitle("config.json")
+                        .setMessage(json)
+                        .setPositiveButton("Fechar", null)
+                        .show();
+            } catch (Exception e) {
+                Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+        cEnviar.addView(bJson);
+        cEnviar.addView(texto("Primeira vez: a placa precisa ter MicroPython gravado "
+                + "(uma vez só, pelo computador). Depois, tudo vai por aqui.",
+                13, TEXTO_FRACO, false));
+
+        LinearLayout cAtualizar = cartao(raiz, "🔄 Atualizar app");
+        TextView estadoAtualizar = texto(
+                "Versao instalada: " + Atualizador.versaoAtual(this)
+                        + ". O botao confere a ultima versao publicada no GitHub "
+                        + "e instala por cima, mantendo as regras salvas.",
+                13, TEXTO_FRACO, false);
+        cAtualizar.addView(estadoAtualizar);
+        Button bAtualizar = botao("🔄 Atualizar", true);
+        bAtualizar.setOnClickListener(v -> {
+            bAtualizar.setEnabled(false);
+            bAtualizar.setText("⏳ Atualizando…");
+            boolean iniciou = emSegundoPlano(() -> {
+                try {
+                    String resultado = Atualizador.conferirEBaixar(this,
+                            textoLog -> runOnUiThread(() -> log(textoLog)));
+                    runOnUiThread(() -> {
+                        estadoAtualizar.setText(resultado);
+                        log("[atualizar] " + resultado);
+                    });
+                } finally {
+                    runOnUiThread(() -> {
+                        bAtualizar.setEnabled(true);
+                        bAtualizar.setText("🔄 Atualizar");
+                    });
+                }
+            });
+            if (!iniciou) {
+                bAtualizar.setEnabled(true);
+                bAtualizar.setText("🔄 Atualizar");
+            }
+        });
+        cAtualizar.addView(bAtualizar);
+        Button bGithub = botao("Ver projeto no GitHub", false);
+        bGithub.setOnClickListener(v -> startActivity(new Intent(
+                Intent.ACTION_VIEW, android.net.Uri.parse(Atualizador.URL_ACTIONS))));
+        cAtualizar.addView(bGithub);
+
+        LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa");
+        console = texto("", 12, Color.rgb(200, 230, 201), false);
+        console.setTypeface(Typeface.MONOSPACE);
+        consoleScroll = new ScrollView(this);
+        consoleScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        consoleScroll.addView(console);
+        cConsole.addView(consoleScroll);
+        Button bLimpar = botao("Limpar console", false);
+        bLimpar.setOnClickListener(v -> console.setText(""));
+        cConsole.addView(bLimpar);
+
+        setContentView(scroll);
+    }
+
+    private void log(String s) {
+        anexarConsole(s + "\n");
+    }
+
+    private void anexarConsole(String s) {
+        console.append(s);
+        consoleScroll.post(() -> consoleScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    // ---------------- regras na tela ----------------
+
+    private String valor(JSONObject o, String chave, String padrao) {
+        return o == null ? padrao : o.optString(chave, padrao);
+    }
+
+    private int indice(JSONObject o, String chave, int padrao) {
+        return o == null ? padrao : o.optInt(chave, padrao);
+    }
+
+    private boolean marcado(JSONObject o, String chave, boolean padrao) {
+        return o == null ? padrao : o.optBoolean(chave, padrao);
+    }
+
+    private void cabecalhoRegra(RegraUi r, String titulo) {
+        LinearLayout linha = new LinearLayout(this);
+        linha.setOrientation(LinearLayout.HORIZONTAL);
+        linha.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = texto(titulo, 17, TEXTO, true);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        linha.addView(t);
+        Button apagar = new Button(this);
+        apagar.setText("🗑️");
+        apagar.setAllCaps(false);
+        apagar.setBackground(fundoArredondado(Color.rgb(80, 45, 45), 10));
+        apagar.setOnClickListener(v -> {
+            listaRegras.removeView(r.cartao);
+            regras.remove(r);
+            salvar();
+        });
+        linha.addView(apagar);
+        r.cartao.addView(linha);
+    }
+
+    private RegraUi novaRegra(String tipo, String titulo) {
+        RegraUi r = new RegraUi();
+        r.tipo = tipo;
+        r.cartao = cartao(listaRegras, null);
+        cabecalhoRegra(r, titulo);
+        regras.add(r);
+        return r;
+    }
+
+    private void adicionarRegraLuz(JSONObject salvo) {
+        RegraUi r = novaRegra("luz", "💡 Sensor de luz");
+        campo(r.cartao, r, "nome", "Nome da regra",
+                valor(salvo, "nome", "Luz acende a saída"), false);
+        campo(r.cartao, r, "pino_sensor", "Sensor de luz no pino (ADC, ex.: 4)",
+                valor(salvo, "pino_sensor", "4"), true);
+        escolha(r.cartao, r, "operador", "SE a luz for…",
+                new String[]{"maior que", "menor que"}, indice(salvo, "operador", 0));
+        campo(r.cartao, r, "valor", "…este valor (0 a 4095)",
+                valor(salvo, "valor", "2000"), true);
+        escolha(r.cartao, r, "acao", "ENTÃO…",
+                new String[]{"Ligar pino", "Desligar pino"}, indice(salvo, "acao", 0));
+        campo(r.cartao, r, "pino_saida", "Pino de saída (LED/relé, ex.: 5)",
+                valor(salvo, "pino_saida", "5"), true);
+        caixa(r.cartao, r, "voltar", "Voltar ao contrário quando sair da condição",
+                marcado(salvo, "voltar", true));
+        caixa(r.cartao, r, "mostrar", "Mostrar leitura do sensor no console (a cada 5 s)",
+                marcado(salvo, "mostrar", true));
+    }
+
+    private void adicionarRegraRelogio(JSONObject salvo) {
+        RegraUi r = novaRegra("relogio", "🕐 Relógio (hora)");
+        campo(r.cartao, r, "nome", "Nome da regra",
+                valor(salvo, "nome", "Ligar na hora"), false);
+        EditText hora = campo(r.cartao, r, "hora", "SE o relógio marcar (HH:MM)",
+                valor(salvo, "hora", "18:00"), false);
+        Button escolher = botao("Escolher hora no relógio", false);
+        escolher.setOnClickListener(v -> {
+            int[] hm = lerHora(hora.getText().toString(), 18, 0);
+            new TimePickerDialog(this, (view, h, m) ->
+                    hora.setText(String.format(Locale.US, "%02d:%02d", h, m)),
+                    hm[0], hm[1], true).show();
+        });
+        r.cartao.addView(escolher);
+        escolha(r.cartao, r, "acao", "ENTÃO…",
+                new String[]{"Ligar pino", "Desligar pino"}, indice(salvo, "acao", 0));
+        campo(r.cartao, r, "pino_saida", "Pino de saída (LED/relé, ex.: 5)",
+                valor(salvo, "pino_saida", "5"), true);
+        campo(r.cartao, r, "desligar_depois",
+                "Desligar depois de quantos minutos? (0 = não desligar)",
+                valor(salvo, "desligar_depois", "0"), true);
+        r.cartao.addView(texto("A hora do celular vai junto no envio. "
+                + "Se a placa ficar sem energia, envie de novo para acertar o relógio dela.",
+                13, TEXTO_FRACO, false));
+    }
+
+    private int[] lerHora(String s, int hPadrao, int mPadrao) {
+        try {
+            String[] p = s.trim().split(":");
+            int h = Integer.parseInt(p[0]);
+            int m = Integer.parseInt(p[1]);
+            if (h < 0 || h > 23 || m < 0 || m > 59) throw new NumberFormatException();
+            return new int[]{h, m};
+        } catch (Exception e) {
+            return new int[]{hPadrao, mPadrao};
+        }
+    }
+
+    // ---------------- gerar config.json ----------------
+
+    private int lerPino(RegraUi r, String chave) throws Exception {
+        String s = r.campos.get(chave).getText().toString().trim();
+        int pino;
+        try {
+            pino = Integer.parseInt(s);
+        } catch (Exception e) {
+            throw new Exception("Pino inválido: \"" + s + "\"");
+        }
+        if (pino < 0 || pino > 48) throw new Exception("Pino fora da faixa: " + pino);
+        return pino;
+    }
+
+    private JSONObject regraJson(String id, String nome, JSONObject gatilho, JSONArray acoes)
+            throws JSONException {
+        JSONObject r = new JSONObject();
+        r.put("id", id);
+        r.put("nome", nome);
+        r.put("ativo", true);
+        r.put("gatilho", gatilho);
+        r.put("condicoes", new JSONArray());
+        r.put("acoes", acoes);
+        return r;
+    }
+
+    private JSONObject acaoPino(boolean ligar, int pino) throws JSONException {
+        JSONObject a = new JSONObject();
+        a.put("tipo", ligar ? "gpio_ligar" : "gpio_desligar");
+        a.put("pino", pino);
+        return a;
+    }
+
+    private JSONObject gerarConfig() throws Exception {
+        JSONArray lista = new JSONArray();
+        int n = 0;
+        for (RegraUi r : regras) {
+            n++;
+            String nome = r.campos.get("nome").getText().toString().trim();
+            if (nome.isEmpty()) nome = "Regra " + n;
+            int pinoSaida = lerPino(r, "pino_saida");
+            boolean ligar = r.escolhas.get("acao").getSelectedItemPosition() == 0;
+            if ("luz".equals(r.tipo)) {
+                int pinoSensor = lerPino(r, "pino_sensor");
+                int valorSensor;
+                try {
+                    valorSensor = Integer.parseInt(
+                            r.campos.get("valor").getText().toString().trim());
+                } catch (Exception e) {
+                    throw new Exception("Valor do sensor inválido na regra \"" + nome + "\"");
+                }
+                if (valorSensor < 0 || valorSensor > 4095) {
+                    throw new Exception("Valor do sensor deve ser 0 a 4095 (\"" + nome + "\")");
+                }
+                boolean maior = r.escolhas.get("operador").getSelectedItemPosition() == 0;
+                JSONObject g = new JSONObject();
+                g.put("tipo", "analogico");
+                g.put("pino", pinoSensor);
+                g.put("op", maior ? ">" : "<");
+                g.put("valor", valorSensor);
+                JSONArray acoes = new JSONArray();
+                acoes.put(acaoPino(ligar, pinoSaida));
+                JSONObject reg = new JSONObject();
+                reg.put("tipo", "registrar");
+                reg.put("texto", "Luz pino " + pinoSensor + " = {sensor_" + pinoSensor + "}");
+                acoes.put(reg);
+                lista.put(regraJson("regra-" + n, nome, g, acoes));
+                if (r.caixas.get("voltar").isChecked()) {
+                    JSONObject g2 = new JSONObject();
+                    g2.put("tipo", "analogico");
+                    g2.put("pino", pinoSensor);
+                    g2.put("op", maior ? "<=" : ">=");
+                    g2.put("valor", valorSensor);
+                    JSONArray acoes2 = new JSONArray();
+                    acoes2.put(acaoPino(!ligar, pinoSaida));
+                    lista.put(regraJson("regra-" + n + "-volta", nome + " (volta)", g2, acoes2));
+                }
+                if (r.caixas.get("mostrar").isChecked()) {
+                    JSONObject g3 = new JSONObject();
+                    g3.put("tipo", "intervalo");
+                    g3.put("segundos", 5);
+                    g3.put("ao_ligar", true);
+                    JSONObject cond = new JSONObject();
+                    cond.put("tipo", "analogico");
+                    cond.put("pino", pinoSensor);
+                    cond.put("op", ">=");
+                    cond.put("valor", 0);
+                    JSONArray acoes3 = new JSONArray();
+                    JSONObject reg3 = new JSONObject();
+                    reg3.put("tipo", "registrar");
+                    reg3.put("texto", "Leitura luz pino " + pinoSensor
+                            + " = {sensor_" + pinoSensor + "}");
+                    acoes3.put(reg3);
+                    JSONObject leitura = regraJson("regra-" + n + "-leitura",
+                            nome + " (leitura)", g3, acoes3);
+                    leitura.put("condicoes", new JSONArray().put(cond));
+                    lista.put(leitura);
+                }
+            } else {
+                int[] hm = lerHora(r.campos.get("hora").getText().toString(), -1, -1);
+                if (hm[0] < 0) throw new Exception("Hora inválida na regra \"" + nome + "\" (use HH:MM)");
+                JSONObject g = new JSONObject();
+                g.put("tipo", "horario");
+                g.put("hora", String.format(Locale.US, "%02d:%02d", hm[0], hm[1]));
+                JSONArray acoes = new JSONArray();
+                acoes.put(acaoPino(ligar, pinoSaida));
+                lista.put(regraJson("regra-" + n, nome, g, acoes));
+                int depois = 0;
+                try {
+                    depois = Integer.parseInt(
+                            r.campos.get("desligar_depois").getText().toString().trim());
+                } catch (Exception ignored) { }
+                if (depois > 0) {
+                    int total = (hm[0] * 60 + hm[1] + depois) % (24 * 60);
+                    JSONObject g2 = new JSONObject();
+                    g2.put("tipo", "horario");
+                    g2.put("hora", String.format(Locale.US, "%02d:%02d", total / 60, total % 60));
+                    JSONArray acoes2 = new JSONArray();
+                    acoes2.put(acaoPino(!ligar, pinoSaida));
+                    lista.put(regraJson("regra-" + n + "-depois",
+                            nome + " (depois de " + depois + " min)", g2, acoes2));
+                }
+            }
+        }
+        if (lista.length() == 0) throw new Exception("Nenhuma regra para enviar");
+
+        JSONObject cfg = new JSONObject();
+        cfg.put("schema", "ygg-esp32/1");
+        JSONObject disp = new JSONObject();
+        disp.put("id", "ygg-esp32-01");
+        disp.put("nome", "ESP32-S3 (Yggdrasil Esp32)");
+        cfg.put("dispositivo", disp);
+        cfg.put("variaveis", new JSONObject());
+        // Hora atual do celular: acerta o relogio da placa no envio.
+        Calendar agora = Calendar.getInstance();
+        JSONArray dt = new JSONArray();
+        dt.put(agora.get(Calendar.YEAR));
+        dt.put(agora.get(Calendar.MONTH) + 1);
+        dt.put(agora.get(Calendar.DAY_OF_MONTH));
+        int diaSemana = (agora.get(Calendar.DAY_OF_WEEK) + 5) % 7; // 0=segunda
+        dt.put(diaSemana);
+        dt.put(agora.get(Calendar.HOUR_OF_DAY));
+        dt.put(agora.get(Calendar.MINUTE));
+        dt.put(agora.get(Calendar.SECOND));
+        dt.put(0);
+        JSONObject relogio = new JSONObject();
+        relogio.put("datetime", dt);
+        relogio.put("fuso_horas", agora.getTimeZone().getOffset(agora.getTimeInMillis()) / 3600000);
+        cfg.put("relogio", relogio);
+        cfg.put("regras", lista);
+        return cfg;
+    }
+
+    // ---------------- salvar / carregar editor ----------------
+
+    private void salvar() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (RegraUi r : regras) {
+                JSONObject o = new JSONObject();
+                o.put("tipo", r.tipo);
+                for (Map.Entry<String, EditText> e : r.campos.entrySet()) {
+                    o.put(e.getKey(), e.getValue().getText().toString());
+                }
+                for (Map.Entry<String, Spinner> e : r.escolhas.entrySet()) {
+                    o.put(e.getKey(), e.getValue().getSelectedItemPosition());
+                }
+                for (Map.Entry<String, CheckBox> e : r.caixas.entrySet()) {
+                    o.put(e.getKey(), e.getValue().isChecked());
+                }
+                arr.put(o);
+            }
+            getSharedPreferences("ygg-esp32", MODE_PRIVATE).edit()
+                    .putString("regras", arr.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void carregarSalvo() {
+        SharedPreferences prefs = getSharedPreferences("ygg-esp32", MODE_PRIVATE);
+        String s = prefs.getString("regras", null);
+        if (s == null) return;
+        try {
+            JSONArray arr = new JSONArray(s);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                if ("relogio".equals(o.optString("tipo"))) adicionarRegraRelogio(o);
+                else adicionarRegraLuz(o);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // ---------------- USB / OTG ----------------
+
+    private void registrarReceiverUsb() {
+        usbReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (ACAO_USB.equals(intent.getAction())) {
+                    UsbDevice d = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    boolean ok = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                    if (ok && d != null) abrirDispositivo(d);
+                    else log("[app] Permissao USB negada.");
+                } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+                    log("[app] Dispositivo USB ligado. Tocando em Conectar…");
+                    conectar();
+                } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
+                    serial.fechar();
+                    statusConexao.setText("Não conectado (cabo retirado)");
+                    log("[app] Cabo USB retirado.");
+                }
+            }
+        };
+        IntentFilter filtro = new IntentFilter();
+        filtro.addAction(ACAO_USB);
+        filtro.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        filtro.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbReceiver, filtro, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(usbReceiver, filtro);
+        }
+    }
+
+    private void conectar() {
+        if (usbManager == null) {
+            Toast.makeText(this, "USB nao disponivel neste aparelho", Toast.LENGTH_LONG).show();
+            return;
+        }
+        UsbDevice escolhido = null;
+        for (UsbDevice d : usbManager.getDeviceList().values()) {
+            log("[app] USB visto: " + nomeDispositivo(d));
+            if (UsbSerial.ehConhecido(d)) { escolhido = d; break; }
+            if (escolhido == null) escolhido = d;
+        }
+        if (escolhido == null) {
+            statusConexao.setText("Nenhum dispositivo USB. Confira o cabo OTG.");
+            Toast.makeText(this, "Nenhum ESP32 no OTG. Confira o cabo/adaptador OTG.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (usbManager.hasPermission(escolhido)) {
+            abrirDispositivo(escolhido);
+        } else {
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            PendingIntent pi = PendingIntent.getBroadcast(this, 0,
+                    new Intent(ACAO_USB).setPackage(getPackageName()), flags);
+            usbManager.requestPermission(escolhido, pi);
+            statusConexao.setText("Pedindo permissao USB… aceite na janela do Android.");
+        }
+    }
+
+    private String nomeDispositivo(UsbDevice d) {
+        String nome = d.getProductName();
+        return String.format(Locale.US, "%s (VID %04X PID %04X)",
+                nome == null ? "USB" : nome, d.getVendorId(), d.getProductId());
+    }
+
+    private void abrirDispositivo(UsbDevice d) {
+        emSegundoPlano(() -> {
+            serial.abrir(d);
+            runOnUiThread(() -> statusConexao.setText(
+                    "Conectado: " + nomeDispositivo(d) + " — " + serial.getTipo() + " 115200"));
+            log("[app] Conectado: " + nomeDispositivo(d) + " (" + serial.getTipo() + ")");
+            // Acorda o REPL sem resetar: Ctrl-C para o programa, Enter mostra o prompt.
+            serial.escrever("\u0003");
+            Thread.sleep(300);
+            serial.escrever("\r\n");
+        });
+    }
+
+    private void exigirConexao() throws Exception {
+        if (!serial.isAberto()) throw new Exception("Conecte no ESP32 pelo OTG primeiro");
+    }
+
+    // ---------------- enviar firmware/config pelo REPL ----------------
+
+    private byte[] lerAsset(String nome) throws Exception {
+        try (InputStream in = getAssets().open(nome);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        }
+    }
+
+    private void enviar(boolean comFirmware) {
+        final JSONObject cfg;
+        try {
+            cfg = gerarConfig();
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        salvar();
+        emSegundoPlano(() -> {
+            exigirConexao();
+            log("[app] Enviando " + (comFirmware ? "firmware + regras" : "regras") + "…");
+            entrarRawRepl();
+            if (comFirmware) {
+                gravarArquivo("engine.py", lerAsset("engine.py"));
+                gravarArquivo("main.py", lerAsset("main.py"));
+            }
+            gravarArquivo("config.json", cfg.toString().getBytes(StandardCharsets.UTF_8));
+            serial.escrever("\u0002"); // sair do raw REPL
+            Thread.sleep(300);
+            serial.escrever("import machine; machine.reset()\r\n");
+            log("[app] Enviado. Placa reiniciando — veja as regras no console.");
+            runOnUiThread(() -> Toast.makeText(this,
+                    "Enviado! A placa reiniciou com as regras.", Toast.LENGTH_LONG).show());
+        });
+    }
+
+    private void entrarRawRepl() throws Exception {
+        serial.marcarRx();
+        serial.escrever("\u0003\u0003"); // Ctrl-C: para o programa atual
+        Thread.sleep(500);
+        serial.escrever("\r\n");
+        serial.esperarPor(">>>", 3000);
+        serial.marcarRx();
+        serial.escrever("\u0001"); // Ctrl-A: raw REPL
+        if (!serial.esperarPor("raw REPL", 4000)) {
+            throw new Exception("A placa nao respondeu no REPL. "
+                    + "Ela tem MicroPython gravado? Veja o console.");
+        }
+        serial.esperarPor(">", 2000);
+    }
+
+    private void gravarArquivo(String nome, byte[] dados) throws Exception {
+        String b64 = Base64.encodeToString(dados, Base64.NO_WRAP);
+        StringBuilder script = new StringBuilder();
+        script.append("import ubinascii\n");
+        script.append("f=open('").append(nome).append("','wb')\n");
+        for (int i = 0; i < b64.length(); i += 512) {
+            String parte = b64.substring(i, Math.min(b64.length(), i + 512));
+            script.append("f.write(ubinascii.a2b_base64('").append(parte).append("'))\n");
+        }
+        script.append("f.close()\n");
+        script.append("print('OK ").append(nome).append("')\n");
+        serial.marcarRx();
+        serial.escrever(script.toString());
+        serial.escrever("\u0004"); // Ctrl-D: executa no raw REPL
+        if (!serial.esperarPor("OK " + nome, 30000)) {
+            throw new Exception("Falha ao gravar " + nome + " na placa. Veja o console.");
+        }
+        serial.esperarPor(">", 3000);
+        log("[app] Gravado na placa: " + nome + " (" + dados.length + " bytes)");
+    }
+
+    // ---------------- util ----------------
+
+    private interface Tarefa { void rodar() throws Exception; }
+
+    private boolean emSegundoPlano(Tarefa tarefa) {
+        if (ocupado) {
+            Toast.makeText(this, "Espera terminar o que esta fazendo…", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        ocupado = true;
+        new Thread(() -> {
+            try {
+                tarefa.rodar();
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    log("[app] Erro: " + e.getMessage());
+                    Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            } finally {
+                ocupado = false;
+            }
+        }, "ygg-tarefa").start();
+        return true;
+    }
+}
