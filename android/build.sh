@@ -8,6 +8,11 @@ cd "$(dirname "$0")"
 
 VERSION_NAME="${VERSION_NAME:-0.2.0}"
 VERSION_CODE="${VERSION_CODE:-2}"
+# O workflow passa so o numero do build (expressao do GitHub nao soma);
+# a soma da base 1000 acontece aqui, para o codigo sempre crescer.
+if [ "$VERSION_CODE" -le 1000 ]; then
+  VERSION_CODE=$((1000 + VERSION_CODE))
+fi
 
 if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME/platforms/android-34" ]; then
   BT="$ANDROID_HOME/build-tools/34.0.0"
