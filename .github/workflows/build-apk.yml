@@ -37,7 +37,7 @@ jobs:
       - name: Compilar APK
         env:
           VERSION_NAME: 0.2.${{ github.run_number }}
-          VERSION_CODE: ${{ 1000 + github.run_number }}
+          VERSION_CODE: ${{ github.run_number }}
         run: bash android/build.sh
 
       - name: Guardar APK do build
