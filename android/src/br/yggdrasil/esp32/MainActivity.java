@@ -99,6 +99,11 @@ public class MainActivity extends Activity {
     private volatile boolean operacaoPlaca = false;
     private final List<LinearLayout> corposSecoes = new ArrayList<>();
     private final List<TextView> setasSecoes = new ArrayList<>();
+    // Editor de regras unico, compartilhado: mora dentro de OTG ou de Wi-Fi,
+    // conforme a categoria aberta por ultimo (sem duplicar logica nem estado).
+    private LinearLayout cartaoRegrasView;
+    private LinearLayout slotRegrasOtg;
+    private LinearLayout slotRegrasWifi;
 
     /** Wi-Fi capturado na tela; a senha nunca entra no config.json nem no log. */
     private static class WifiConfig {
@@ -197,11 +202,16 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout cartao(LinearLayout pai, String titulo) {
-        return cartao(pai, titulo, true);
+        return cartao(pai, titulo, true, null);
+    }
+
+    private LinearLayout cartao(LinearLayout pai, String titulo, boolean expandido) {
+        return cartao(pai, titulo, expandido, null);
     }
 
     /** Cartao compacto e recolhivel: tocar no titulo recolhe/expande o corpo. */
-    private LinearLayout cartao(LinearLayout pai, String titulo, boolean expandido) {
+    private LinearLayout cartao(LinearLayout pai, String titulo, boolean expandido,
+                                final Runnable aoExpandir) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(fundoArredondado(CARTAO, 18));
@@ -227,6 +237,7 @@ public class MainActivity extends Activity {
                 boolean abrir = corpo.getVisibility() != View.VISIBLE;
                 corpo.setVisibility(abrir ? View.VISIBLE : View.GONE);
                 seta.setText(abrir ? "▾" : "▸");
+                if (abrir && aoExpandir != null) aoExpandir.run();
             });
             c.addView(cabecalho);
             corposSecoes.add(corpo);
@@ -300,7 +311,7 @@ public class MainActivity extends Activity {
         titulos.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         titulos.addView(texto("🌳 Yggdrasil Esp32", 26, TEXTO, true));
-        titulos.addView(texto("Regras estilo MacroDroid para o ESP32-S3, pelo cabo OTG.",
+        titulos.addView(texto("Regras estilo MacroDroid para o ESP32-S3, por OTG ou Wi-Fi.",
                 14, TEXTO_FRACO, false));
         cabecalho.addView(titulos);
         Button engrenagem = new Button(this);
@@ -332,7 +343,10 @@ public class MainActivity extends Activity {
         linhaRecolher.addView(bExpandirTudo);
         raiz.addView(linhaRecolher);
 
-        LinearLayout cConexao = cartao(raiz, "🔌 Conexão OTG");
+        // Frente: apenas 3 categorias, sempre colapsadas ao abrir.
+        LinearLayout cOtg = cartao(raiz, "🔌 OTG", false,
+                () -> moverRegrasPara(slotRegrasOtg));
+        LinearLayout cConexao = cartao(cOtg, "🔌 Conexão OTG", false);
         statusConexao = texto("Não conectado", 15, TEXTO_FRACO, false);
         cConexao.addView(statusConexao);
         Button bConectar = botao("Conectar no ESP32 (OTG)", true);
@@ -353,7 +367,7 @@ public class MainActivity extends Activity {
         }));
         cConexao.addView(bReiniciar);
 
-        LinearLayout cMicroPython = cartao(raiz, "🐍 MicroPython na placa");
+        LinearLayout cMicroPython = cartao(cOtg, "🐍 MicroPython na placa", false);
         statusMicroPython = texto("MicroPython: não verificado ainda.", 15, TEXTO_FRACO, false);
         cMicroPython.addView(statusMicroPython);
         cMicroPython.addView(texto("Ao enviar as regras, o app detecta: com MicroPython, "
@@ -379,7 +393,7 @@ public class MainActivity extends Activity {
                 + "segure o botão BOOT, ligue o cabo OTG, solte o BOOT e toque de novo.",
                 13, TEXTO_FRACO, false));
 
-        LinearLayout cWifi = cartao(raiz, "📶 Wi-Fi da placa");
+        LinearLayout cWifi = cartao(cOtg, "📶 Wi-Fi da placa", false);
         cWifi.addView(texto("Mande a rede e a senha pelo cabo OTG. Elas vao direto "
                 + "para o segredos.py na placa: nao entram no config.json, "
                 + "no GitHub nem no console.", 13, TEXTO_FRACO, false));
@@ -414,10 +428,12 @@ public class MainActivity extends Activity {
         cWifi.addView(bApagarWifi);
         carregarWifiSalvo();
 
-        LinearLayout cPlacaWifi = cartao(raiz, "📡 Placa por Wi-Fi");
+        LinearLayout cCategoriaWifi = cartao(raiz, "📡 Wi-Fi", false,
+                () -> moverRegrasPara(slotRegrasWifi));
+        LinearLayout cPlacaWifi = cartao(cCategoriaWifi, "📡 Placa por Wi-Fi", false);
         cPlacaWifi.addView(texto("Com a placa na mesma rede Wi-Fi do celular: "
                 + "veja o terminal e mande regras sem o cabo. Primeira vez, "
-                + "mande o Wi-Fi pelo OTG (cartão acima) e atualize o firmware.",
+                + "mande o Wi-Fi pela categoria OTG e atualize o firmware.",
                 13, TEXTO_FRACO, false));
         campoIpPlaca = campo(cPlacaWifi, null, null, "IP da placa", "", false);
         campoIpPlaca.setHint("Ex.: 192.168.1.50 (ou toque em Procurar)");
@@ -444,7 +460,16 @@ public class MainActivity extends Activity {
         }));
         cPlacaWifi.addView(bReiniciarWifi);
 
-        LinearLayout cRegras = cartao(raiz, "⚙️ Regras");
+        // Mesmas opcoes nos dois caminhos: o editor de regras e um so e
+        // muda para a categoria aberta (OTG ou Wi-Fi), sem duplicar estado.
+        slotRegrasOtg = new LinearLayout(this);
+        slotRegrasOtg.setOrientation(LinearLayout.VERTICAL);
+        cOtg.addView(slotRegrasOtg);
+        slotRegrasWifi = new LinearLayout(this);
+        slotRegrasWifi.setOrientation(LinearLayout.VERTICAL);
+        cCategoriaWifi.addView(slotRegrasWifi);
+        LinearLayout cRegras = cartao(slotRegrasOtg, "⚙️ Regras", false);
+        cartaoRegrasView = (LinearLayout) cRegras.getParent();
         cRegras.addView(texto("Monte: SE acontecer isto → FAÇA aquilo. "
                 + "Depois envie para a placa; ela executa sozinha, sem o celular.",
                 14, TEXTO_FRACO, false));
@@ -458,7 +483,7 @@ public class MainActivity extends Activity {
         bNovoRelogio.setOnClickListener(v -> adicionarRegraRelogio(null));
         cRegras.addView(bNovoRelogio);
 
-        LinearLayout cEnviar = cartao(raiz, "📤 Enviar para a placa");
+        LinearLayout cEnviar = cartao(cOtg, "📤 Enviar para a placa (OTG)", false);
         Button bEnviarTudo = botao("Enviar firmware + regras", true);
         bEnviarTudo.setOnClickListener(v -> enviar(true));
         cEnviar.addView(bEnviarTudo);
@@ -466,24 +491,25 @@ public class MainActivity extends Activity {
         bEnviarRegras.setOnClickListener(v -> enviar(false));
         cEnviar.addView(bEnviarRegras);
         Button bJson = botao("Ver JSON das regras", false);
-        bJson.setOnClickListener(v -> {
-            try {
-                String json = gerarConfig().toString(2);
-                new AlertDialog.Builder(this)
-                        .setTitle("config.json")
-                        .setMessage(json)
-                        .setPositiveButton("Fechar", null)
-                        .show();
-            } catch (Exception e) {
-                Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        });
+        bJson.setOnClickListener(v -> mostrarJsonRegras());
         cEnviar.addView(bJson);
         cEnviar.addView(texto("Se o cartao Wi-Fi estiver preenchido e marcado, "
                 + "a rede/senha vao junto (arquivo separado, senha oculta).", 13, TEXTO_FRACO, false));
         cEnviar.addView(texto("Sem MicroPython na placa? Ao enviar, o app confirma, "
                 + "grava o MicroPython oficial pelo OTG e depois manda as regras. "
                 + "Com MicroPython, vai só o Python.",
+                13, TEXTO_FRACO, false));
+
+        LinearLayout cEnviarWifi = cartao(cCategoriaWifi,
+                "📤 Enviar para a placa (Wi-Fi)", false);
+        Button bEnviarRegrasWifi2 = botao("Enviar só as regras por Wi-Fi", true);
+        bEnviarRegrasWifi2.setOnClickListener(v -> enviarRegrasWifi());
+        cEnviarWifi.addView(bEnviarRegrasWifi2);
+        Button bJsonWifi = botao("Ver JSON das regras", false);
+        bJsonWifi.setOnClickListener(v -> mostrarJsonRegras());
+        cEnviarWifi.addView(bJsonWifi);
+        cEnviarWifi.addView(texto("Pelo Wi-Fi vao so as regras (config.json). "
+                + "Firmware e MicroPython so pelo cabo, na categoria OTG.",
                 13, TEXTO_FRACO, false));
 
         LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa", false);
@@ -505,6 +531,29 @@ public class MainActivity extends Activity {
         cConsole.addView(bLimpar);
 
         setContentView(scroll);
+    }
+
+    /** Move o editor de regras (unico) para a categoria aberta. */
+    private void moverRegrasPara(LinearLayout slot) {
+        if (cartaoRegrasView == null || slot == null
+                || cartaoRegrasView.getParent() == slot) return;
+        if (cartaoRegrasView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) cartaoRegrasView.getParent()).removeView(cartaoRegrasView);
+        }
+        slot.addView(cartaoRegrasView);
+    }
+
+    private void mostrarJsonRegras() {
+        try {
+            String json = gerarConfig().toString(2);
+            new AlertDialog.Builder(this)
+                    .setTitle("config.json")
+                    .setMessage(json)
+                    .setPositiveButton("Fechar", null)
+                    .show();
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Recolhe ou expande todas as secoes e todas as regras de uma vez. */
