@@ -96,6 +96,8 @@ public class MainActivity extends Activity {
     private Spinner escolhaVarianteMp;
     private Spinner escolhaFlashMp;
     private volatile boolean operacaoPlaca = false;
+    private final List<LinearLayout> corposSecoes = new ArrayList<>();
+    private final List<TextView> setasSecoes = new ArrayList<>();
 
     /** Wi-Fi capturado na tela; a senha nunca entra no config.json nem no log. */
     private static class WifiConfig {
@@ -108,6 +110,7 @@ public class MainActivity extends Activity {
     private static class RegraUi {
         String tipo; // "luz" ou "relogio"
         LinearLayout cartao;
+        TextView seta;
         final Map<String, EditText> campos = new HashMap<>();
         final Map<String, Spinner> escolhas = new HashMap<>();
         final Map<String, CheckBox> caixas = new HashMap<>();
@@ -225,6 +228,8 @@ public class MainActivity extends Activity {
                 seta.setText(abrir ? "▾" : "▸");
             });
             c.addView(cabecalho);
+            corposSecoes.add(corpo);
+            setasSecoes.add(seta);
         }
         c.addView(corpo);
         pai.addView(c);
@@ -309,6 +314,22 @@ public class MainActivity extends Activity {
         engrenagem.setOnClickListener(v -> abrirConfiguracoes());
         cabecalho.addView(engrenagem);
         raiz.addView(cabecalho);
+
+        LinearLayout linhaRecolher = new LinearLayout(this);
+        linhaRecolher.setOrientation(LinearLayout.HORIZONTAL);
+        Button bRecolherTudo = botao("▸ Recolher tudo", false);
+        bRecolherTudo.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bRecolherTudo.setOnClickListener(v -> definirTudoAberto(false));
+        linhaRecolher.addView(bRecolherTudo);
+        Button bExpandirTudo = botao("▾ Expandir tudo", false);
+        LinearLayout.LayoutParams lpExpandir = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpExpandir.setMargins(dp(8), 0, 0, 0);
+        bExpandirTudo.setLayoutParams(lpExpandir);
+        bExpandirTudo.setOnClickListener(v -> definirTudoAberto(true));
+        linhaRecolher.addView(bExpandirTudo);
+        raiz.addView(linhaRecolher);
 
         LinearLayout cConexao = cartao(raiz, "🔌 Conexão OTG");
         statusConexao = texto("Não conectado", 15, TEXTO_FRACO, false);
@@ -467,9 +488,15 @@ public class MainActivity extends Activity {
         LinearLayout cConsole = cartao(raiz, "🖥️ Console da placa", false);
         console = texto("", 12, Color.rgb(200, 230, 201), false);
         console.setTypeface(Typeface.MONOSPACE);
+        console.setTextIsSelectable(true);
+        console.setLineSpacing(0f, 1.15f);
+        // Respiro embaixo: a ultima linha nunca fica cortada na borda.
+        console.setPadding(dp(4), dp(4), dp(4), dp(16));
         consoleScroll = new ScrollView(this);
+        consoleScroll.setNestedScrollingEnabled(true);
+        consoleScroll.setFillViewport(true);
         consoleScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
         consoleScroll.addView(console);
         cConsole.addView(consoleScroll);
         Button bLimpar = botao("Limpar console", false);
@@ -477,6 +504,22 @@ public class MainActivity extends Activity {
         cConsole.addView(bLimpar);
 
         setContentView(scroll);
+    }
+
+    /** Recolhe ou expande todas as secoes e todas as regras de uma vez. */
+    private void definirTudoAberto(boolean abrir) {
+        for (int i = 0; i < corposSecoes.size(); i++) {
+            corposSecoes.get(i).setVisibility(abrir ? View.VISIBLE : View.GONE);
+            setasSecoes.get(i).setText(abrir ? "▾" : "▸");
+        }
+        for (RegraUi r : regras) definirRegraAberta(r, abrir);
+    }
+
+    private void definirRegraAberta(RegraUi r, boolean abrir) {
+        for (int i = 1; i < r.cartao.getChildCount(); i++) {
+            r.cartao.getChildAt(i).setVisibility(abrir ? View.VISIBLE : View.GONE);
+        }
+        if (r.seta != null) r.seta.setText(abrir ? "▾" : "▸");
     }
 
     private void abrirConfiguracoes() {
@@ -532,7 +575,18 @@ public class MainActivity extends Activity {
 
     private void anexarConsole(String s) {
         console.append(s);
-        consoleScroll.post(() -> consoleScroll.fullScroll(View.FOCUS_DOWN));
+        // Nao deixa o terminal crescer sem fim (trava a rolagem com o tempo).
+        CharSequence atual = console.getText();
+        if (atual.length() > 30000) {
+            int corte = atual.toString().indexOf('\n', atual.length() - 20000);
+            if (corte > 0) console.setText(atual.subSequence(corte + 1, atual.length()));
+        }
+        // Rola depois do layout do texto novo, ate o fim de verdade:
+        // fullScroll sozinho cortava as ultimas linhas.
+        consoleScroll.post(() -> {
+            console.requestLayout();
+            consoleScroll.post(() -> consoleScroll.scrollTo(0, console.getHeight()));
+        });
     }
 
     // ---------------- regras na tela ----------------
@@ -559,14 +613,12 @@ public class MainActivity extends Activity {
         linha.addView(t);
         TextView seta = texto("▾", 20, TEXTO_FRACO, true);
         seta.setPadding(dp(8), 0, dp(8), 0);
+        r.seta = seta;
         linha.addView(seta);
         View.OnClickListener recolher = v -> {
             boolean abrir = r.cartao.getChildCount() > 1
                     && r.cartao.getChildAt(1).getVisibility() != View.VISIBLE;
-            for (int i = 1; i < r.cartao.getChildCount(); i++) {
-                r.cartao.getChildAt(i).setVisibility(abrir ? View.VISIBLE : View.GONE);
-            }
-            seta.setText(abrir ? "▾" : "▸");
+            definirRegraAberta(r, abrir);
         };
         t.setOnClickListener(recolher);
         seta.setOnClickListener(recolher);
