@@ -16,6 +16,7 @@ import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
@@ -513,6 +514,13 @@ public class MainActivity extends Activity {
             setasSecoes.get(i).setText(abrir ? "▾" : "▸");
         }
         for (RegraUi r : regras) definirRegraAberta(r, abrir);
+        // Forca remedicao: nenhum card fica gigante vazio apos recolher.
+        for (LinearLayout corpo : corposSecoes) {
+            corpo.requestLayout();
+            if (corpo.getParent() instanceof View) {
+                ((View) corpo.getParent()).requestLayout();
+            }
+        }
     }
 
     private void definirRegraAberta(RegraUi r, boolean abrir) {
@@ -574,6 +582,14 @@ public class MainActivity extends Activity {
     }
 
     private void anexarConsole(String s) {
+        // Log chega de varias threads (Wi-Fi, OTG, segundo plano). Mexer na
+        // tela fora da thread principal corrompe a medicao dos cartoes:
+        // era o card gigante vazio com a seta de recolhido ao conectar
+        // a placa por Wi-Fi. Sempre na thread da tela.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread(() -> anexarConsole(s));
+            return;
+        }
         console.append(s);
         // Nao deixa o terminal crescer sem fim (trava a rolagem com o tempo).
         CharSequence atual = console.getText();
